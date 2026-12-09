@@ -23,7 +23,7 @@ use windows::{
 };
 
 pub fn rgba_to_bgra_in_place(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
 }

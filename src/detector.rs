@@ -19,18 +19,18 @@ fn scan_plan(
     last: Option<(usize, usize)>,
 ) -> Vec<(usize, Vec<usize>)> {
     let mut plan = Vec::new();
-    if let Some((mi, li)) = last {
-        if let Some((_, pyr)) = maps.get(mi) {
-            let n = pyr.levels.len();
-            let lo = li.saturating_sub(1).min(n);
-            let hi = li.saturating_add(2).min(n);
-            if lo < hi {
-                plan.push((mi, (lo..hi).collect()));
-            }
-            let rest: Vec<usize> = (0..n).filter(|l| !(lo..hi).contains(l)).collect();
-            if !rest.is_empty() {
-                plan.push((mi, rest));
-            }
+    if let Some((mi, li)) = last
+        && let Some((_, pyr)) = maps.get(mi)
+    {
+        let n = pyr.levels.len();
+        let lo = li.saturating_sub(1).min(n);
+        let hi = li.saturating_add(2).min(n);
+        if lo < hi {
+            plan.push((mi, (lo..hi).collect()));
+        }
+        let rest: Vec<usize> = (0..n).filter(|l| !(lo..hi).contains(l)).collect();
+        if !rest.is_empty() {
+            plan.push((mi, rest));
         }
     }
     for (mi, (_, pyr)) in maps.iter().enumerate() {

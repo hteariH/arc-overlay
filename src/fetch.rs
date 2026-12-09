@@ -24,6 +24,12 @@ impl HttpTileSource {
         HttpTileSource { agent: cfg.into() }
     }
 }
+
+impl Default for HttpTileSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl TileSource for HttpTileSource {
     fn tile(&self, url: &str) -> anyhow::Result<Option<Vec<u8>>> {
         for attempt in 0..3u64 {
@@ -92,13 +98,11 @@ pub fn fetch_map(
 ) -> anyhow::Result<()> {
     let dir = map_dir(root, def.id);
     let meta_path = dir.join("meta.json");
-    if !force {
-        if let Ok(s) = std::fs::read_to_string(&meta_path) {
-            let m: MapMeta = serde_json::from_str(&s)?;
-            if now().saturating_sub(m.fetched_at_unix) < 24 * 3600 {
-                log::info!("{}: fetched < 24h ago, skipping (use --force)", def.id);
-                return Ok(());
-            }
+    if !force && let Ok(s) = std::fs::read_to_string(&meta_path) {
+        let m: MapMeta = serde_json::from_str(&s)?;
+        if now().saturating_sub(m.fetched_at_unix) < 24 * 3600 {
+            log::info!("{}: fetched < 24h ago, skipping (use --force)", def.id);
+            return Ok(());
         }
     }
     std::fs::create_dir_all(&dir)?;

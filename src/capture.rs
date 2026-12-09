@@ -20,7 +20,7 @@ use windows_capture::{
 
 pub fn bgra_to_gray(buf: &[u8], w: u32, h: u32) -> GrayImage {
     let mut out = GrayImage::new(w, h);
-    for (dst, px) in out.as_mut().iter_mut().zip(buf.chunks_exact(4)) {
+    for (dst, px) in out.as_mut().iter_mut().zip(buf.as_chunks::<4>().0) {
         // integer BT.601: (77 R + 150 G + 29 B) >> 8
         *dst = ((77 * px[2] as u32 + 150 * px[1] as u32 + 29 * px[0] as u32) >> 8) as u8;
     }
@@ -160,10 +160,10 @@ impl Capturer {
 
 impl Drop for Capturer {
     fn drop(&mut self) {
-        if let Some(control) = self.control.take() {
-            if let Err(e) = control.stop() {
-                log::debug!("capture stop: {e}");
-            }
+        if let Some(control) = self.control.take()
+            && let Err(e) = control.stop()
+        {
+            log::debug!("capture stop: {e}");
         }
     }
 }

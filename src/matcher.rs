@@ -402,7 +402,7 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
     }
 
     // Schedule largest chunks first to minimise tail latency across worker threads.
-    tasks.sort_by(|a, b| b.cost.cmp(&a.cost));
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.cost));
 
     let worker_count = n_threads.min(tasks.len());
     let next = AtomicUsize::new(0);
@@ -460,10 +460,10 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
             }
             merged
         };
-        if let Some((shift, inl)) = vote(&ms) {
-            if best.as_ref().map_or(true, |b| inl > b.3) {
-                best = Some((li, shift, ms, inl));
-            }
+        if let Some((shift, inl)) = vote(&ms)
+            && best.as_ref().is_none_or(|b| inl > b.3)
+        {
+            best = Some((li, shift, ms, inl));
         }
     }
     let (li, shift, ms, votes) = best?;
@@ -511,10 +511,10 @@ mod tests {
                 continue;
             }
             let ms = matches_seq(work, &pyr.levels[li].feats);
-            if let Some((shift, inl)) = vote(&ms) {
-                if best.as_ref().map_or(true, |b| inl > b.3) {
-                    best = Some((li, shift, ms, inl));
-                }
+            if let Some((shift, inl)) = vote(&ms)
+                && best.as_ref().is_none_or(|b| inl > b.3)
+            {
+                best = Some((li, shift, ms, inl));
             }
         }
         let (li, shift, ms, votes) = best?;

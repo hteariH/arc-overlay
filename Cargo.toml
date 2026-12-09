@@ -28,3 +28,7 @@ codegen-units = 1
 
 [profile.test]
 opt-level = 3   # detection tests on 4K-ish images are too slow unoptimised
+
+[lints.clippy]
+# Tuple-heavy geometry/match types read clearer inline than behind aliases.
+type_complexity = "allow"
