@@ -85,17 +85,23 @@ pub fn fetch_map(def: &MapDef, src: &dyn TileSource, root: &Path, force: bool) -
     }
     anyhow::ensure!(!tiles.is_empty(), "{}: no tiles found", def.id);
     let (reference, tile_px) = stitch(&tiles);
-    reference.save(dir.join("reference.png"))?;
 
+    // Download and validate everything before touching the cache, so a failure keeps old data.
     let url = format!("https://metaforge.app/api/game-map-data?tableID=arc_map_data&mapID={}", def.id);
     let body = src.tile(&url)?.context("markers endpoint returned 404")?;
     let json = String::from_utf8(body)?;
-    let count = crate::markers::parse_markers(&json)?.len(); // validate before saving
-    std::fs::write(dir.join("markers.json"), &json)?;
-
+    let count = crate::markers::parse_markers(&json)?.len();
     let meta = MapMeta { map_id: def.id.into(), tile_px: tile_px as f64, width: reference.width(),
                          height: reference.height(), fetched_at_unix: now() };
-    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+
+    // Write temp files, then rename into place (meta last: it marks the set as complete).
+    let ref_tmp = dir.join("reference.png.tmp");
+    reference.save_with_format(&ref_tmp, image::ImageFormat::Png)?;
+    std::fs::write(dir.join("markers.json.tmp"), &json)?;
+    std::fs::write(dir.join("meta.json.tmp"), serde_json::to_string_pretty(&meta)?)?;
+    for name in ["reference.png", "markers.json", "meta.json"] {
+        std::fs::rename(dir.join(format!("{name}.tmp")), dir.join(name))?;
+    }
     log::info!("{}: {} tiles, {}x{} reference, {} markers", def.id, tiles.len(), meta.width, meta.height, count);
     Ok(())
 }
@@ -146,5 +152,25 @@ mod tests {
         let meta: MapMeta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
         assert_eq!(meta.tile_px, 4.0);
         assert!(dir.join("markers.json").exists());
+    }
+
+    #[test]
+    fn failed_markers_fetch_keeps_existing_data() {
+        let def = crate::maps::by_id("riven-tides").unwrap();
+        let root = std::env::temp_dir().join(format!("arcov-fetch-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = map_dir(&root, def.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in [("reference.png", "old-ref"), ("markers.json", "old-markers"), ("meta.json", "old-meta")] {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        let mut tiles = HashMap::new();
+        tiles.insert(def.tile_url_for(0, 0), png([1, 2, 3]));
+        let fake = Fake { tiles, markers: "not json".into() };
+        assert!(fetch_map(def, &fake, &root, true).is_err());
+        for (name, body) in [("reference.png", "old-ref"), ("markers.json", "old-markers"), ("meta.json", "old-meta")] {
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), body, "{name} was clobbered");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
