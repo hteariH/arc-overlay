@@ -17,10 +17,11 @@ use std::{
 };
 
 const CAPTURE_RESTART_COOLDOWN: Duration = Duration::from_secs(2);
+/// Detect interval while the map is open but not recognised (each try scans every map).
+const UNKNOWN_RETRY_MS: u64 = 250;
 /// Minimum gap between stale-session restarts: short while markers are on screen (a stuck
 /// marker set is the visible failure), long otherwise (a blinking caret on a static desktop
 /// would otherwise restart the session every detect interval).
-const UNKNOWN_RETRY_MS: u64 = 250;
 const STALE_RESTART_OPEN: Duration = Duration::from_millis(500);
 const STALE_RESTART_CLOSED: Duration = Duration::from_secs(5);
 

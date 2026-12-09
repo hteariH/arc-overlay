@@ -244,3 +244,17 @@ fn bench_detect_breakdown() {
     eprintln!("is_map_open (4K):   {:>7.2} ms", med(&mut t_open_4k).as_secs_f64() * 1000.0);
     eprintln!("to_work (4K):       {:>7.2} ms", med(&mut t_work_4k).as_secs_f64() * 1000.0);
 }
+
+#[test]
+fn to_work_box_prefilter_maps_coordinates_like_plain_path() {
+    // A point at a known screen position must land at the same work position on the box path
+    // (4K detect rect ≈ 1959 px wide → f = 2) as the direct scale k = 1000 / w predicts.
+    let screen = image::GrayImage::new(3840, 2160);
+    let detect = Config::default().regions.detect.scaled(3840.0, 2160.0);
+    let (work, t) = matcher::to_work(&screen, &detect);
+    assert_eq!(work.width(), matcher::WORK_WIDTH);
+    let w = (detect.x1 as u32).min(3840) - detect.x0 as u32;
+    let k = matcher::WORK_WIDTH as f64 / (w / 2 * 2) as f64; // box drops a trailing odd column
+    let p = t.apply((detect.x0.floor() + 500.0, detect.y0.floor() + 300.0));
+    assert!((p.0 - 500.0 * k).abs() < 1.0 && (p.1 - 300.0 * k).abs() < 1.0, "{p:?} k={k}");
+}

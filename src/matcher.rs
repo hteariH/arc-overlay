@@ -45,7 +45,9 @@ pub fn to_work(screen: &GrayImage, detect: &Rect) -> (GrayImage, Similarity) {
         return (GrayImage::new(1, 1), Similarity { s: 1.0, tx: 0.0, ty: 0.0 });
     }
     let k = WORK_WIDTH as f64 / w as f64;
-    let f = (w / WORK_WIDTH).max(1);
+    // Nearest integer factor: a 4K screen's detect rect is ~1959 px → f = 2 (box to ~979 px,
+    // then a ~1.02× bilinear step). Truncation would give 1 and skip the prefilter.
+    let f = ((w as f64 / WORK_WIDTH as f64).round() as u32).max(1);
     if f >= 2 {
         // Box-average first, then bilinear for the remaining < 2× step. Box pixel (i, j)
         // covers screen [x0 + f·i, x0 + f·(i+1)), so screen = f·box + (x0, y0).
