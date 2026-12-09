@@ -8,3 +8,5 @@ pub mod maps;
 pub mod markers;
 pub mod matcher;
 pub mod project;
+pub mod render;
+pub mod text;
