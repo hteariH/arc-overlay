@@ -1,9 +1,11 @@
+pub mod app;
 pub mod capture;
 pub mod config;
 pub mod detector;
 pub mod features;
 pub mod fetch;
 pub mod geom;
+pub mod hotkeys;
 pub mod mapopen;
 pub mod maps;
 pub mod markers;

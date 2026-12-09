@@ -79,7 +79,7 @@ impl GraphicsCaptureApiHandler for Handler {
 pub struct Capturer {
     shared: Arc<Shared>,
     rx: mpsc::Receiver<GrayImage>,
-    _control: CaptureControl<Handler, Box<dyn std::error::Error + Send + Sync>>,
+    control: Option<CaptureControl<Handler, Box<dyn std::error::Error + Send + Sync>>>,
 }
 
 impl Capturer {
@@ -98,7 +98,7 @@ impl Capturer {
         );
         let control = Handler::start_free_threaded(settings)
             .map_err(|e| anyhow::anyhow!("capture start: {e}"))?;
-        Ok(Capturer { shared, rx, _control: control })
+        Ok(Capturer { shared, rx, control: Some(control) })
     }
 
     /// Request the next frame. WGC only delivers frames when the screen changes; on a static
@@ -117,6 +117,16 @@ impl Capturer {
 
     /// True after Windows ended the capture session; the caller should restart the capturer.
     pub fn is_closed(&self) -> bool { self.shared.closed.load(Ordering::Acquire) }
+}
+
+impl Drop for Capturer {
+    fn drop(&mut self) {
+        if let Some(control) = self.control.take() {
+            if let Err(e) = control.stop() {
+                log::debug!("capture stop: {e}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

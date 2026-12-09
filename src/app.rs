@@ -1,0 +1,193 @@
+use crate::{
+    capture::Capturer,
+    config::{Config, Regions},
+    detector::{Detection, Detector},
+    fetch::{MapMeta, map_dir},
+    hotkeys::{Action, Hotkeys},
+    maps, markers,
+    overlay::Overlay,
+    project::{self, MapView, PreparedMap},
+    render::{self, Frame},
+    text::Text,
+};
+use std::{
+    collections::HashMap,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const CAPTURE_RESTART_COOLDOWN: Duration = Duration::from_secs(2);
+
+fn scale_regions(r: &Regions, w: f64, h: f64) -> Regions {
+    Regions {
+        tab: r.tab.scaled(w, h),
+        viewport: r.viewport.scaled(w, h),
+        detect: r.detect.scaled(w, h),
+        panels: r.panels.iter().map(|p| p.scaled(w, h)).collect(),
+    }
+}
+
+fn should_attempt_restart(closed: bool, last_restart: Option<Instant>, now: Instant) -> bool {
+    closed && last_restart.is_none_or(|t| now.saturating_duration_since(t) >= CAPTURE_RESTART_COOLDOWN)
+}
+
+fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<PreparedMap> {
+    let dir = map_dir(root, id);
+    let meta: MapMeta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json"))?)?;
+    let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
+    Ok(PreparedMap::new(
+        &markers::load_markers(&dir.join("markers.json"))?,
+        def.coord_map(meta.tile_px),
+        cfg,
+    ))
+}
+
+pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
+    let cfg = Config::load_or_create(&exe_dir.join("config.toml"))?;
+    let data = exe_dir.join("data");
+    let mut detector = Detector::load(&data)?;
+    let mut prepared: HashMap<&'static str, PreparedMap> = HashMap::new();
+    for id in detector.loaded_maps() {
+        match load_prepared(&data, id, &cfg) {
+            Ok(p) => {
+                log::info!("{id}: {} markers", p.markers.len());
+                prepared.insert(id, p);
+            }
+            Err(e) => log::error!("{id}: markers: {e:#}"),
+        }
+    }
+    let mut overlay = Overlay::new()?;
+    let (w, h) = overlay.size();
+    let regions = scale_regions(&cfg.regions, w as f64, h as f64);
+    let hotkeys = Hotkeys::register(&cfg)?;
+    let mut capturer: Option<Capturer> = Some(Capturer::start_primary()?);
+    let mut last_restart: Option<Instant> = None;
+    let text = Text::load();
+    let mut pix =
+        tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow::anyhow!("pixmap {w}x{h}"))?;
+
+    let mut enabled: Vec<bool> = cfg.groups.iter().map(|g| g.on).collect();
+    let (mut shown, mut debug) = (true, false);
+    let mut view: Option<MapView> = None;
+    let mut hint: Option<String> = None;
+    let mut dirty = true;
+    let mut next = Instant::now();
+    let mut last_ms = 0u128;
+    log::info!("running: {}x{}, maps {:?}", w, h, detector.loaded_maps());
+
+    while overlay.pump() {
+        for a in hotkeys.poll() {
+            match a {
+                Action::ToggleOverlay => shown = !shown,
+                Action::ToggleDebug => debug = !debug,
+                Action::ToggleGroup(i) => {
+                    if let Some(e) = enabled.get_mut(i) {
+                        *e = !*e;
+                    }
+                }
+            }
+            dirty = true;
+        }
+        let now = Instant::now();
+        let closed = capturer.as_ref().is_none_or(Capturer::is_closed);
+        if should_attempt_restart(closed, last_restart, now) {
+            // Drop the closed capturer (joining its capture thread via Drop) before restarting.
+            capturer = None;
+            last_restart = Some(now);
+            log::warn!("capture session closed, attempting restart");
+            match Capturer::start_primary() {
+                Ok(c) => {
+                    capturer = Some(c);
+                    log::info!("capture session restarted");
+                }
+                Err(e) => log::warn!("capture restart failed: {e:#}"),
+            }
+        }
+        if shown && Instant::now() >= next {
+            let open_before = view.is_some() || hint.is_some();
+            if let Some(screen) = capturer.as_ref().and_then(|c| c.grab(Duration::from_millis(100)))
+            {
+                let t = Instant::now();
+                let (v, hnt) = match detector.detect(&screen, &regions) {
+                    Detection::Found(v) => (Some(v), None),
+                    Detection::Unknown => {
+                        (None, Some("arc-overlay: map not recognised".to_string()))
+                    }
+                    Detection::Closed => (None, None),
+                };
+                last_ms = t.elapsed().as_millis();
+                if v != view || hnt != hint {
+                    dirty = true;
+                }
+                view = v;
+                hint = hnt;
+            }
+            let open = view.is_some() || hint.is_some() || open_before;
+            next = Instant::now()
+                + Duration::from_millis(if open {
+                    cfg.detect_interval_ms_open
+                } else {
+                    cfg.detect_interval_ms_closed
+                });
+        }
+        if dirty {
+            let points = match (shown, &view) {
+                (true, Some(v)) => prepared
+                    .get(v.map_id)
+                    .map(|p| project::visible(p, v, &regions, &enabled))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let dbg = (shown && debug).then(|| match &view {
+                Some(v) => format!(
+                    "{} votes={} s={:.3} {}ms markers={}",
+                    v.map_id,
+                    v.votes,
+                    v.ref_to_screen.s,
+                    last_ms,
+                    points.len()
+                ),
+                None => format!("no map ({}ms)", last_ms),
+            });
+            let frame = Frame {
+                points: &points,
+                view: if shown { view.as_ref() } else { None },
+                viewport: regions.viewport,
+                debug: dbg,
+                hint: if shown { hint.clone() } else { None },
+            };
+            render::draw(&mut pix, &cfg, &frame, text.as_ref());
+            overlay.present(&pix);
+            dirty = false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_regions_scales_all_rects() {
+        let r = Config::default().regions;
+        let scaled = scale_regions(&r, 3840.0, 2160.0);
+        assert_eq!(scaled.tab, r.tab.scaled(3840.0, 2160.0));
+        assert_eq!(scaled.viewport, r.viewport.scaled(3840.0, 2160.0));
+        assert_eq!(scaled.detect, r.detect.scaled(3840.0, 2160.0));
+        assert_eq!(scaled.panels.len(), r.panels.len());
+        for (got, orig) in scaled.panels.iter().zip(r.panels.iter()) {
+            assert_eq!(*got, orig.scaled(3840.0, 2160.0));
+        }
+    }
+
+    #[test]
+    fn restart_throttle_enforces_cooldown() {
+        let t0 = Instant::now();
+        assert!(!should_attempt_restart(false, None, t0));
+        assert!(should_attempt_restart(true, None, t0));
+        assert!(!should_attempt_restart(true, Some(t0), t0 + Duration::from_millis(1999)));
+        assert!(should_attempt_restart(true, Some(t0), t0 + Duration::from_secs(2)));
+    }
+}
