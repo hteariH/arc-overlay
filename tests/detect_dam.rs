@@ -29,6 +29,22 @@ fn check(fixture: &str, s: f64, tx: f64, ty: f64) {
     assert!((t.tx - tx).abs() < 6.0 && (t.ty - ty).abs() < 6.0, "{fixture}: t=({},{}) want ({tx},{ty})", t.tx, t.ty);
 }
 
+/// Sharp 4K input (nearest-neighbour blow-up of the 2000-px fixture, so pixel-level detail
+/// that a plain bilinear 2× shrink would alias): the fit must match ground truth × 1.92.
+#[test]
+fn finds_mid_on_sharp_4k_screen() {
+    let small = image::open("tests/fixtures/dam_mid.png").unwrap().to_luma8();
+    let screen = image::imageops::resize(&small, 3840, 2160, image::imageops::FilterType::Nearest);
+    let detect = Config::default().regions.detect.scaled(3840.0, 2160.0);
+    let (work, screen_to_work) = matcher::to_work(&screen, &detect);
+    let pyr = reference();
+    let found = matcher::find(&extract(&work, 1500, &test_pairs()), pyr, 0..pyr.levels.len()).expect("4K: map not found");
+    let t = found.ref_to_work.then(&screen_to_work.inverse());
+    let k = 3840.0 / 2000.0;
+    assert!((t.s / (0.939 * k) - 1.0).abs() < 0.02, "s={} (votes {})", t.s, found.votes);
+    assert!((t.tx + 363.4 * k).abs() < 12.0 && (t.ty + 411.3 * k).abs() < 12.0, "t=({},{})", t.tx, t.ty);
+}
+
 #[test] fn finds_far() { check("dam_far.png", 0.313, 426.7, 165.4); }
 #[test] fn finds_mid() { check("dam_mid.png", 0.939, -363.4, -411.3); }
 #[test] fn finds_near() { check("dam_near.png", 0.938, -884.7, 104.2); }

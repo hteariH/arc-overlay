@@ -45,6 +45,16 @@ pub fn to_work(screen: &GrayImage, detect: &Rect) -> (GrayImage, Similarity) {
         return (GrayImage::new(1, 1), Similarity { s: 1.0, tx: 0.0, ty: 0.0 });
     }
     let k = WORK_WIDTH as f64 / w as f64;
+    let f = (w / WORK_WIDTH).max(1);
+    if f >= 2 {
+        // Box-average first, then bilinear for the remaining < 2× step. Box pixel (i, j)
+        // covers screen [x0 + f·i, x0 + f·(i+1)), so screen = f·box + (x0, y0).
+        let boxed = box_shrink(screen, x0, y0, w, h, f);
+        let (bw, bh) = boxed.dimensions();
+        let (work, box_to_work) = to_work(&boxed, &Rect { x0: 0.0, y0: 0.0, x1: bw as f64, y1: bh as f64 });
+        let screen_to_box = Similarity { s: 1.0 / f as f64, tx: -(x0 as f64) / f as f64, ty: -(y0 as f64) / f as f64 };
+        return (work, screen_to_box.then(&box_to_work));
+    }
     let out_w = WORK_WIDTH as usize;
     let out_h = (h as f64 * k).round().max(1.0) as usize;
     let stride = screen.width() as usize;
@@ -89,6 +99,36 @@ pub fn to_work(screen: &GrayImage, detect: &Rect) -> (GrayImage, Similarity) {
 }
 
 type Match = ((f32, f32), (f32, f32));
+
+/// Worker threads for matching: half the logical cores (min 1) so the game keeps headroom
+/// while the map is open and we detect every 50 ms.
+fn match_threads() -> usize {
+    (std::thread::available_parallelism().map_or(1, |n| n.get()) / 2).max(1)
+}
+
+/// Average `f`×`f` blocks of the `w`×`h` rect at (`x0`,`y0`) — an anti-aliasing prefilter
+/// before the bilinear step when shrinking by 2× or more (e.g. a 4K screen → 1000 px).
+fn box_shrink(screen: &GrayImage, x0: u32, y0: u32, w: u32, h: u32, f: u32) -> GrayImage {
+    let (bw, bh) = (w / f, h / f);
+    let (raw, stride) = (screen.as_raw(), screen.width() as usize);
+    let area = f * f;
+    let mut out = vec![0u8; (bw * bh) as usize];
+    let mut acc = vec![0u32; bw as usize];
+    for by in 0..bh {
+        acc.iter_mut().for_each(|a| *a = 0);
+        for dy in 0..f {
+            let row = &raw[(y0 + by * f + dy) as usize * stride + x0 as usize..];
+            for (bx, a) in acc.iter_mut().enumerate() {
+                let px = &row[bx * f as usize..(bx + 1) * f as usize];
+                *a += px.iter().map(|&v| v as u32).sum::<u32>();
+            }
+        }
+        for (o, a) in out[(by * bw) as usize..((by + 1) * bw) as usize].iter_mut().zip(&acc) {
+            *o = ((a + area / 2) / area) as u8;
+        }
+    }
+    GrayImage::from_raw(bw, bh, out).expect("bw * bh")
+}
 
 #[inline(always)]
 fn match_slice_body(work_pts: &[(f32, f32)], work_desc: &[[u128; 2]], lvl: &Features) -> Vec<Match> {
@@ -137,7 +177,7 @@ fn matches(work: &Features, lvl: &Features) -> Vec<Match> {
     if work.pts.is_empty() || lvl.desc.is_empty() {
         return Vec::new();
     }
-    let n_threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let n_threads = match_threads();
     let n_chunks = n_threads.min(work.pts.len());
     if n_chunks <= 1 {
         return match_slice(&work.pts, &work.desc, lvl);
@@ -216,7 +256,7 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
         return None;
     }
 
-    let n_threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let n_threads = match_threads();
     let target_ops = (total_ops / (n_threads * 4)).max(1);
     let max_chunks = work.pts.len().min(n_threads * 4);
 

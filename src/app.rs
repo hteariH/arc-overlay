@@ -20,6 +20,7 @@ const CAPTURE_RESTART_COOLDOWN: Duration = Duration::from_secs(2);
 /// Minimum gap between stale-session restarts: short while markers are on screen (a stuck
 /// marker set is the visible failure), long otherwise (a blinking caret on a static desktop
 /// would otherwise restart the session every detect interval).
+const UNKNOWN_RETRY_MS: u64 = 250;
 const STALE_RESTART_OPEN: Duration = Duration::from_millis(500);
 const STALE_RESTART_CLOSED: Duration = Duration::from_secs(5);
 
@@ -166,13 +167,15 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 view = v;
                 hint = hnt;
             }
-            let open = view.is_some() || hint.is_some() || open_before;
-            next = Instant::now()
-                + Duration::from_millis(if open {
-                    cfg.detect_interval_ms_open
-                } else {
-                    cfg.detect_interval_ms_closed
-                });
+            // Unrecognised map: a full scan of every map; retry at a slower pace than tracking.
+            let interval = if view.is_some() || (open_before && hint.is_none()) {
+                cfg.detect_interval_ms_open
+            } else if hint.is_some() {
+                UNKNOWN_RETRY_MS.max(cfg.detect_interval_ms_open)
+            } else {
+                cfg.detect_interval_ms_closed
+            };
+            next = Instant::now() + Duration::from_millis(interval);
         }
         if dirty {
             let points = match (shown, &view) {
