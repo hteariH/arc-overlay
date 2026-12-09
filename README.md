@@ -15,8 +15,9 @@ Draws MetaForge map markers on top of the ARC Raiders in-game map. Data: https:/
    General data CLI syntax:
    `arc-overlay-data fetch (--map <id> | --all) [--force] [--out <dir>]`
    (`--out` defaults to `data`; maps fetched less than 24 hours ago are skipped unless `--force` is passed.)
-3. Run the game in **borderless windowed** mode and start `target\release\arc-overlay.exe`.
-4. Open the in-game map (`M`). Default hotkeys (edit `config.toml` next to the exe to customize):
+3. Run the game in **borderless windowed** mode on the **primary monitor** and start `target\release\arc-overlay.exe`.
+   Startup takes about 10 seconds (map data is loaded and indexed) with nothing visible; there is no tray icon, so press `Ctrl+F12` once it has started to confirm it is running (debug text appears).
+4. Open the in-game map (`M`). Default hotkeys (edit `config.toml` in the base directory, see step 5, to customize):
    - `Ctrl+F5`: overlay on/off
    - `Ctrl+F12`: debug view on/off
    - Marker groups (in `config.toml` matching order):
@@ -27,5 +28,12 @@ Draws MetaForge map markers on top of the ARC Raiders in-game map. Data: https:/
      - **ARC** (`Ctrl+F10`, off by default)
      - **Nature** (`Ctrl+F11`, off by default)
      - **Events** (no default hotkey, off by default)
-5. Logs are written to `arc-overlay.log` next to the exe (or the current working directory if `data/` is there). The overlay window is excluded from screen capture (OBS, screenshots) by design.
+5. Base directory: if the exe's folder contains `data/`, that folder is used; otherwise the **current working directory** is used (whether or not it has `data/`). The base directory holds `data/`, `config.toml` (created with defaults on first run) and the log `arc-overlay.log` (overwritten on each start). If startup fails, an error box shows the reason and the log path. The overlay window is excluded from screen capture (OBS, screenshots) by design.
 6. Exit via Task Manager → `arc-overlay` (or `taskkill /im arc-overlay.exe`).
+
+## Limitations
+
+- Primary monitor only: the game must run on it.
+- 16:9 resolutions only: the screen regions (map tab, viewport, panels) are stored as 16:9 screen fractions, so ultrawide or 16:10 layouts won't be detected.
+- The game must be in borderless windowed mode (exclusive fullscreen hides the overlay).
+- Underground layers (e.g. Spaceport, Blue Gate) are not supported; the overlay shows "map not recognised" there.

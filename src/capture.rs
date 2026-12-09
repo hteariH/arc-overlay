@@ -135,8 +135,12 @@ impl Capturer {
     /// a new session always delivers its first frame.
     pub fn is_stale(&self) -> bool { self.shared.missed.load(Ordering::Acquire) }
 
-    /// True after Windows ended the capture session; the caller should restart the capturer.
-    pub fn is_closed(&self) -> bool { self.shared.closed.load(Ordering::Acquire) }
+    /// True after Windows ended the capture session, or after the capture thread exited by any
+    /// other route (e.g. an error without `on_closed`); the caller should restart the capturer.
+    pub fn is_closed(&self) -> bool {
+        self.shared.closed.load(Ordering::Acquire)
+            || self.control.as_ref().is_none_or(CaptureControl::is_finished)
+    }
 }
 
 impl Drop for Capturer {

@@ -90,11 +90,15 @@ impl Config {
         self.groups.iter().position(|g| g.patterns.iter().any(|p| matches(p, m)))
     }
     pub fn load_or_create(path: &Path) -> anyhow::Result<Config> {
+        use anyhow::Context;
         if path.exists() {
-            Ok(toml::from_str(&std::fs::read_to_string(path)?)?)
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
         } else {
             let c = Config::default();
-            std::fs::write(path, toml::to_string_pretty(&c)?)?;
+            std::fs::write(path, toml::to_string_pretty(&c)?)
+                .with_context(|| format!("writing default {}", path.display()))?;
             Ok(c)
         }
     }
@@ -132,5 +136,14 @@ mod tests {
         assert!(p.exists());
         let b = Config::load_or_create(&p).unwrap();
         assert_eq!(a, b);
+    }
+    #[test]
+    fn load_error_names_the_file() {
+        let dir = std::env::temp_dir().join(format!("arcov-cfg-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.toml");
+        std::fs::write(&p, "this is = = not toml").unwrap();
+        let e = format!("{:#}", Config::load_or_create(&p).unwrap_err());
+        assert!(e.contains(&p.display().to_string()), "{e}");
     }
 }

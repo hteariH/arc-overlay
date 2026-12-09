@@ -3,6 +3,7 @@ use crate::{
     config::{Config, Regions},
     detector::{Detection, Detector},
     fetch::{MapMeta, map_dir},
+    geom::Rect,
     hotkeys::{Action, Hotkeys},
     maps, markers,
     overlay::Overlay,
@@ -10,6 +11,7 @@ use crate::{
     render::{self, Frame},
     text::Text,
 };
+use anyhow::Context;
 use std::{
     collections::HashMap,
     path::Path,
@@ -17,8 +19,46 @@ use std::{
 };
 
 const CAPTURE_RESTART_COOLDOWN: Duration = Duration::from_secs(2);
-/// Detect interval while the map is open but not recognised (each try scans every map).
+/// Detect interval while the map is open but not recognised (each try scans every map):
+/// starts at `UNKNOWN_RETRY_MS` and doubles per consecutive `Unknown` up to the cap.
 const UNKNOWN_RETRY_MS: u64 = 250;
+const UNKNOWN_RETRY_MAX_MS: u64 = 2000;
+/// A new detection only replaces the shown view when it moves a viewport corner by more than
+/// this many screen pixels or changes the scale by more than `REDRAW_MIN_SCALE` (relative).
+/// Refits of a static map differ by sub-pixel amounts; redrawing them costs a full-window
+/// update and makes markers shimmer.
+const REDRAW_MIN_PX: f64 = 1.0;
+const REDRAW_MIN_SCALE: f64 = 0.001;
+
+/// Retry interval after `consecutive` `Unknown` results in a row (1 = the first one).
+fn unknown_retry_ms(consecutive: u32) -> u64 {
+    let doublings = consecutive.saturating_sub(1).min(16);
+    (UNKNOWN_RETRY_MS << doublings).min(UNKNOWN_RETRY_MAX_MS)
+}
+
+/// True when `new` should replace `old` on screen: the map appeared, vanished or changed, or
+/// the transform moved a viewport corner by more than `REDRAW_MIN_PX` / the scale by more than
+/// `REDRAW_MIN_SCALE`.
+fn view_changed(old: Option<&MapView>, new: Option<&MapView>, viewport: &Rect) -> bool {
+    match (old, new) {
+        (None, None) => false,
+        (Some(a), Some(b)) if a.map_id == b.map_id => {
+            let (sa, sb) = (&a.ref_to_screen, &b.ref_to_screen);
+            if (sb.s / sa.s - 1.0).abs() > REDRAW_MIN_SCALE {
+                return true;
+            }
+            // Where each viewport corner's map point lands under the new transform.
+            let old_to_new = sa.inverse().then(sb);
+            [(viewport.x0, viewport.y0), (viewport.x1, viewport.y0), (viewport.x0, viewport.y1), (viewport.x1, viewport.y1)]
+                .into_iter()
+                .any(|p| {
+                    let q = old_to_new.apply(p);
+                    (q.0 - p.0).hypot(q.1 - p.1) > REDRAW_MIN_PX
+                })
+        }
+        _ => true,
+    }
+}
 /// Minimum gap between stale-session restarts: short while markers are on screen (a stuck
 /// marker set is the visible failure), long otherwise (a blinking caret on a static desktop
 /// would otherwise restart the session every detect interval).
@@ -45,7 +85,11 @@ fn should_attempt_restart(closed: bool, last_restart: Option<Instant>, now: Inst
 
 fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<PreparedMap> {
     let dir = map_dir(root, id);
-    let meta: MapMeta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json"))?)?;
+    let meta_path = dir.join("meta.json");
+    let meta_json = std::fs::read_to_string(&meta_path)
+        .with_context(|| format!("reading {}", meta_path.display()))?;
+    let meta: MapMeta = serde_json::from_str(&meta_json)
+        .with_context(|| format!("parsing {}", meta_path.display()))?;
     let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
     Ok(PreparedMap::new(
         &markers::load_markers(&dir.join("markers.json"))?,
@@ -57,6 +101,8 @@ fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<Prepared
 pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let cfg = Config::load_or_create(&exe_dir.join("config.toml"))?;
     let data = exe_dir.join("data");
+    log::info!("loading map data from {} (takes a few seconds)...", data.display());
+    let t_load = Instant::now();
     let mut detector = Detector::load(&data)?;
     let mut prepared: HashMap<&'static str, PreparedMap> = HashMap::new();
     for id in detector.loaded_maps() {
@@ -68,6 +114,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             Err(e) => log::error!("{id}: markers: {e:#}"),
         }
     }
+    log::info!("map data loaded in {:.1?}", t_load.elapsed());
     let mut overlay = Overlay::new()?;
     let (w, h) = overlay.size();
     let regions = scale_regions(&cfg.regions, w as f64, h as f64);
@@ -86,6 +133,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut dirty = true;
     let mut next = Instant::now();
     let mut last_ms = 0u128;
+    let mut unknown_streak = 0u32;
     log::info!("running: {}x{}, maps {:?}", w, h, detector.loaded_maps());
 
     while overlay.pump() {
@@ -155,24 +203,37 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             if let Some(screen) = grabbed {
                 let t = Instant::now();
                 let (v, hnt) = match detector.detect(&screen, &regions) {
-                    Detection::Found(v) => (Some(v), None),
+                    Detection::Found(v) => {
+                        unknown_streak = 0;
+                        (Some(v), None)
+                    }
                     Detection::Unknown => {
+                        unknown_streak = unknown_streak.saturating_add(1);
                         (None, Some("arc-overlay: map not recognised".to_string()))
                     }
-                    Detection::Closed => (None, None),
+                    Detection::Closed => {
+                        unknown_streak = 0;
+                        (None, None)
+                    }
                 };
                 last_ms = t.elapsed().as_millis();
-                if v != view || hnt != hint || debug {
+                if view_changed(view.as_ref(), v.as_ref(), &regions.viewport) {
+                    view = v;
+                    dirty = true;
+                } else if let (Some(old), Some(new)) = (view.as_mut(), v) {
+                    old.votes = new.votes; // keep the shown transform; votes only feed debug text
+                }
+                if hnt != hint || debug {
                     dirty = true;
                 }
-                view = v;
                 hint = hnt;
             }
-            // Unrecognised map: a full scan of every map; retry at a slower pace than tracking.
+            // Unrecognised map: a full scan of every map; retry at a slower pace than tracking,
+            // backing off while it stays unrecognised (e.g. underground layers).
             let interval = if view.is_some() || (open_before && hint.is_none()) {
                 cfg.detect_interval_ms_open
             } else if hint.is_some() {
-                UNKNOWN_RETRY_MS.max(cfg.detect_interval_ms_open)
+                unknown_retry_ms(unknown_streak).max(cfg.detect_interval_ms_open)
             } else {
                 cfg.detect_interval_ms_closed
             };
@@ -239,6 +300,35 @@ mod tests {
         for (got, orig) in scaled.panels.iter().zip(r.panels.iter()) {
             assert_eq!(*got, orig.scaled(3840.0, 2160.0));
         }
+    }
+
+    #[test]
+    fn unknown_retry_backs_off_to_cap() {
+        let got: Vec<u64> = (1..=6).map(unknown_retry_ms).collect();
+        assert_eq!(got, vec![250, 500, 1000, 2000, 2000, 2000]);
+        assert_eq!(unknown_retry_ms(0), 250);
+        assert_eq!(unknown_retry_ms(u32::MAX), 2000);
+    }
+
+    fn mv(map_id: &'static str, s: f64, tx: f64, ty: f64) -> MapView {
+        MapView { map_id, ref_to_screen: crate::geom::Similarity { s, tx, ty }, votes: 100 }
+    }
+
+    #[test]
+    fn view_change_ignores_subpixel_refits() {
+        let vp = crate::geom::Rect { x0: 400.0, y0: 200.0, x1: 3400.0, y1: 2000.0 };
+        let a = mv("dam", 1.8, -300.0, 100.0);
+        assert!(view_changed(None, Some(&a), &vp));
+        assert!(view_changed(Some(&a), None, &vp));
+        assert!(!view_changed(None, None, &vp));
+        // tiny refit: 0.3 px shift and 0.005 % scale change
+        assert!(!view_changed(Some(&a), Some(&mv("dam", 1.80009, -299.7, 100.2)), &vp));
+        // pan by 2 px
+        assert!(view_changed(Some(&a), Some(&mv("dam", 1.8, -298.0, 100.0)), &vp));
+        // 0.2 % zoom
+        assert!(view_changed(Some(&a), Some(&mv("dam", 1.8036, -300.0, 100.0)), &vp));
+        // other map, same transform
+        assert!(view_changed(Some(&a), Some(&mv("spaceport", 1.8, -300.0, 100.0)), &vp));
     }
 
     #[test]
