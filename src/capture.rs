@@ -28,6 +28,7 @@ pub fn bgra_to_gray(buf: &[u8], w: u32, h: u32) -> GrayImage {
 
 struct Shared {
     want: AtomicBool,
+    closed: AtomicBool,
     tx: Mutex<mpsc::SyncSender<GrayImage>>,
 }
 
@@ -62,6 +63,7 @@ impl GraphicsCaptureApiHandler for Handler {
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
         log::warn!("capture closed");
+        self.shared.closed.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -75,7 +77,7 @@ pub struct Capturer {
 impl Capturer {
     pub fn start_primary() -> anyhow::Result<Capturer> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let shared = Arc::new(Shared { want: AtomicBool::new(false), tx: Mutex::new(tx) });
+        let shared = Arc::new(Shared { want: AtomicBool::new(false), closed: AtomicBool::new(false), tx: Mutex::new(tx) });
         let settings = Settings::new(
             Monitor::primary()?,
             CursorCaptureSettings::WithoutCursor,
@@ -93,11 +95,21 @@ impl Capturer {
 
     /// Request the next frame. WGC only delivers frames when the screen changes; on a static
     /// screen this returns None after `timeout`, and the caller keeps its previous result.
+    /// Returns None immediately once the capture session has closed (see `is_closed`).
     pub fn grab(&self, timeout: Duration) -> Option<GrayImage> {
+        if self.is_closed() { return None; }
         while self.rx.try_recv().is_ok() {}
         self.shared.want.store(true, Ordering::Release);
-        self.rx.recv_timeout(timeout).ok()
+        let got = self.rx.recv_timeout(timeout).ok();
+        if got.is_none() {
+            // Disarm so an idle screen doesn't trigger a wasted 4K conversion later.
+            self.shared.want.store(false, Ordering::Release);
+        }
+        got
     }
+
+    /// True after Windows ended the capture session; the caller should restart the capturer.
+    pub fn is_closed(&self) -> bool { self.shared.closed.load(Ordering::Acquire) }
 }
 
 #[cfg(test)]
