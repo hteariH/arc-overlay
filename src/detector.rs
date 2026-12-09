@@ -1,5 +1,12 @@
-use crate::{config::Regions, features::{extract, test_pairs, Pairs}, fetch::map_dir, mapopen::is_map_open,
-            maps::MAPS, matcher::{find_in_levels, to_work, RefPyramid}, project::MapView};
+use crate::{
+    config::Regions,
+    features::{Pairs, extract, test_pairs},
+    fetch::map_dir,
+    mapopen::is_map_open,
+    maps::MAPS,
+    matcher::{RefPyramid, find_in_levels, to_work},
+    project::MapView,
+};
 use std::path::Path;
 
 const WORK_FEATURES: usize = 1500;
@@ -7,7 +14,10 @@ const WORK_FEATURES: usize = 1500;
 /// Ordered scan plan: `(map_index, level_indices)`.
 /// When tracking `last = Some((mi, li))`, scans `li-1..li+2` on `mi`, then the remaining levels
 /// of `mi` without re-scanning already-tried levels, then all levels of every other map.
-fn scan_plan(maps: &[(&'static str, RefPyramid)], last: Option<(usize, usize)>) -> Vec<(usize, Vec<usize>)> {
+fn scan_plan(
+    maps: &[(&'static str, RefPyramid)],
+    last: Option<(usize, usize)>,
+) -> Vec<(usize, Vec<usize>)> {
     let mut plan = Vec::new();
     if let Some((mi, li)) = last {
         if let Some((_, pyr)) = maps.get(mi) {
@@ -32,7 +42,11 @@ fn scan_plan(maps: &[(&'static str, RefPyramid)], last: Option<(usize, usize)>) 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Detection { Closed, Unknown, Found(MapView) }
+pub enum Detection {
+    Closed,
+    Unknown,
+    Found(MapView),
+}
 
 pub struct Detector {
     maps: Vec<(&'static str, RefPyramid)>,
@@ -42,7 +56,11 @@ pub struct Detector {
 
 impl Detector {
     pub fn from_pyramids(maps: Vec<(&'static str, RefPyramid)>) -> Detector {
-        Detector { maps, pairs: test_pairs(), last: None }
+        Detector {
+            maps,
+            pairs: test_pairs(),
+            last: None,
+        }
     }
 
     pub fn load(root: &Path) -> anyhow::Result<Detector> {
@@ -54,7 +72,12 @@ impl Detector {
                 Ok(img) => {
                     let t0 = std::time::Instant::now();
                     let pyr = RefPyramid::build(&img.to_luma8(), &pairs);
-                    log::info!("{}: built pyramid ({} levels) in {:.2?}", def.id, pyr.levels.len(), t0.elapsed());
+                    log::info!(
+                        "{}: built pyramid ({} levels) in {:.2?}",
+                        def.id,
+                        pyr.levels.len(),
+                        t0.elapsed()
+                    );
                     maps.push((def.id, pyr));
                 }
                 Err(e) => {
@@ -62,14 +85,27 @@ impl Detector {
                 }
             }
         }
-        anyhow::ensure!(!maps.is_empty(), "no map data in {} — run arc-overlay-data fetch --all", root.display());
-        Ok(Detector { maps, pairs, last: None })
+        anyhow::ensure!(
+            !maps.is_empty(),
+            "no map data in {} — run arc-overlay-data fetch --all",
+            root.display()
+        );
+        Ok(Detector {
+            maps,
+            pairs,
+            last: None,
+        })
     }
 
-    pub fn loaded_maps(&self) -> Vec<&'static str> { self.maps.iter().map(|m| m.0).collect() }
+    pub fn loaded_maps(&self) -> Vec<&'static str> {
+        self.maps.iter().map(|m| m.0).collect()
+    }
 
     pub fn detect(&mut self, screen: &image::GrayImage, regions_px: &Regions) -> Detection {
-        if !is_map_open(screen, &regions_px.tab) { self.last = None; return Detection::Closed; }
+        if !is_map_open(screen, &regions_px.tab) {
+            self.last = None;
+            return Detection::Closed;
+        }
         let (work, screen_to_work) = to_work(screen, &regions_px.detect);
         let feats = extract(&work, WORK_FEATURES, &self.pairs);
         // 1) track last map on neighbouring levels, then remaining levels of that map,
@@ -99,7 +135,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("arcov-det-empty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let err = Detector::load(&dir).err().expect("expected error on empty dir");
+        let err = Detector::load(&dir)
+            .err()
+            .expect("expected error on empty dir");
         assert!(err.to_string().contains("no map data"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -110,7 +148,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let dam_dir = map_dir(&dir, "dam");
         std::fs::create_dir_all(&dam_dir).unwrap();
-        image::GrayImage::new(64, 64).save(dam_dir.join("reference.png")).unwrap();
+        image::GrayImage::new(64, 64)
+            .save(dam_dir.join("reference.png"))
+            .unwrap();
         let det = Detector::load(&dir).unwrap();
         assert_eq!(det.loaded_maps(), vec!["dam"]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -119,7 +159,9 @@ mod tests {
     #[test]
     fn detect_returns_unknown_when_map_open_but_unmatched() {
         let mut det = Detector::from_pyramids(vec![]);
-        let img = image::open("tests/fixtures/dam_mid.png").unwrap().to_luma8();
+        let img = image::open("tests/fixtures/dam_mid.png")
+            .unwrap()
+            .to_luma8();
         let (w, h) = (img.width() as f64, img.height() as f64);
         let r = Config::default().regions;
         let regions = Regions {
@@ -135,7 +177,13 @@ mod tests {
         use crate::{features::Features, matcher::Level};
         RefPyramid {
             levels: (0..n)
-                .map(|i| Level { scale: 0.1 * (i + 1) as f64, feats: Features { pts: vec![], desc: vec![] } })
+                .map(|i| Level {
+                    scale: 0.1 * (i + 1) as f64,
+                    feats: Features {
+                        pts: vec![],
+                        desc: vec![],
+                    },
+                })
                 .collect(),
         }
     }

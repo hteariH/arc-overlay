@@ -1,8 +1,9 @@
 use image::GrayImage;
 use std::{
     sync::{
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc,
     },
     time::Duration,
 };
@@ -45,7 +46,10 @@ impl GraphicsCaptureApiHandler for Handler {
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        Ok(Handler { shared: ctx.flags, scratch: Vec::new() })
+        Ok(Handler {
+            shared: ctx.flags,
+            scratch: Vec::new(),
+        })
     }
 
     fn on_frame_arrived(
@@ -108,14 +112,20 @@ impl Capturer {
         );
         let control = Handler::start_free_threaded(settings)
             .map_err(|e| anyhow::anyhow!("capture start: {e}"))?;
-        Ok(Capturer { shared, rx, control: Some(control) })
+        Ok(Capturer {
+            shared,
+            rx,
+            control: Some(control),
+        })
     }
 
     /// Request the next frame. WGC only delivers frames when the screen changes; on a static
     /// screen this returns None after `timeout`, and the caller keeps its previous result.
     /// Returns None immediately once the capture session has closed (see `is_closed`).
     pub fn grab(&self, timeout: Duration) -> Option<GrayImage> {
-        if self.is_closed() { return None; }
+        if self.is_closed() {
+            return None;
+        }
         // No draining: every frame in the channel was requested (the session starts armed so
         // its first frame is kept; a frame that finished converting after a previous timeout is
         // still the newest one, since any later frame would have set `missed`).
@@ -133,13 +143,18 @@ impl Capturer {
     /// True when the screen changed after the last delivered frame but no frame is coming
     /// (WGC sends nothing more on a static screen). The caller should restart the capturer:
     /// a new session always delivers its first frame.
-    pub fn is_stale(&self) -> bool { self.shared.missed.load(Ordering::Acquire) }
+    pub fn is_stale(&self) -> bool {
+        self.shared.missed.load(Ordering::Acquire)
+    }
 
     /// True after Windows ended the capture session, or after the capture thread exited by any
     /// other route (e.g. an error without `on_closed`); the caller should restart the capturer.
     pub fn is_closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
-            || self.control.as_ref().is_none_or(CaptureControl::is_finished)
+            || self
+                .control
+                .as_ref()
+                .is_none_or(CaptureControl::is_finished)
     }
 }
 
@@ -172,15 +187,12 @@ mod tests {
         // 2x2 image in B,G,R,A order:
         // (0,0)=pure green, (1,0)=pure blue, (0,1)=mid gray, (1,1)=red with zero alpha
         let buf = [
-            0, 255, 0, 255,
-            255, 0, 0, 255,
-            128, 128, 128, 255,
-            0, 0, 255, 0,
+            0, 255, 0, 255, 255, 0, 0, 255, 128, 128, 128, 255, 0, 0, 255, 0,
         ];
         let g = bgra_to_gray(&buf, 2, 2);
         assert_eq!(g.get_pixel(0, 0).0[0], 149); // (150 * 255) >> 8
-        assert_eq!(g.get_pixel(1, 0).0[0], 28);  // (29 * 255) >> 8
+        assert_eq!(g.get_pixel(1, 0).0[0], 28); // (29 * 255) >> 8
         assert_eq!(g.get_pixel(0, 1).0[0], 128);
-        assert_eq!(g.get_pixel(1, 1).0[0], 76);  // alpha ignored
+        assert_eq!(g.get_pixel(1, 1).0[0], 76); // alpha ignored
     }
 }

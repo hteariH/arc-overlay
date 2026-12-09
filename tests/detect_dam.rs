@@ -1,4 +1,10 @@
-use arc_overlay::{config::Config, detector::{Detection, Detector}, features::{extract, test_pairs}, geom::Similarity, matcher::{self, RefPyramid}};
+use arc_overlay::{
+    config::Config,
+    detector::{Detection, Detector},
+    features::{extract, test_pairs},
+    geom::Similarity,
+    matcher::{self, RefPyramid},
+};
 use std::sync::OnceLock;
 
 fn reference() -> &'static RefPyramid {
@@ -13,84 +19,144 @@ fn reference() -> &'static RefPyramid {
 
 /// Returns the reference→screen transform for a fixture, or None.
 fn locate(fixture: &str) -> Option<(Similarity, usize)> {
-    let screen = image::open(format!("tests/fixtures/{fixture}")).unwrap().to_luma8();
+    let screen = image::open(format!("tests/fixtures/{fixture}"))
+        .unwrap()
+        .to_luma8();
     let (w, h) = screen.dimensions();
     let detect = Config::default().regions.detect.scaled(w as f64, h as f64);
     let (work, screen_to_work) = matcher::to_work(&screen, &detect);
     let feats = extract(&work, 1500, &test_pairs());
     let pyr = reference();
     let found = matcher::find(&feats, pyr, 0..pyr.levels.len())?;
-    Some((found.ref_to_work.then(&screen_to_work.inverse()), found.votes))
+    Some((
+        found.ref_to_work.then(&screen_to_work.inverse()),
+        found.votes,
+    ))
 }
 
 fn check(fixture: &str, s: f64, tx: f64, ty: f64) {
     let (t, votes) = locate(fixture).expect("map not found");
-    assert!((t.s / s - 1.0).abs() < 0.02, "{fixture}: s={} want {s} (votes {votes})", t.s);
-    assert!((t.tx - tx).abs() < 6.0 && (t.ty - ty).abs() < 6.0, "{fixture}: t=({},{}) want ({tx},{ty})", t.tx, t.ty);
+    assert!(
+        (t.s / s - 1.0).abs() < 0.02,
+        "{fixture}: s={} want {s} (votes {votes})",
+        t.s
+    );
+    assert!(
+        (t.tx - tx).abs() < 6.0 && (t.ty - ty).abs() < 6.0,
+        "{fixture}: t=({},{}) want ({tx},{ty})",
+        t.tx,
+        t.ty
+    );
 }
 
 /// Sharp 4K input (nearest-neighbour blow-up of the 2000-px fixture, so pixel-level detail
 /// that a plain bilinear 2× shrink would alias): the fit must match ground truth × 1.92.
 #[test]
 fn finds_mid_on_sharp_4k_screen() {
-    let small = image::open("tests/fixtures/dam_mid.png").unwrap().to_luma8();
+    let small = image::open("tests/fixtures/dam_mid.png")
+        .unwrap()
+        .to_luma8();
     let screen = image::imageops::resize(&small, 3840, 2160, image::imageops::FilterType::Nearest);
     let detect = Config::default().regions.detect.scaled(3840.0, 2160.0);
     let (work, screen_to_work) = matcher::to_work(&screen, &detect);
     let pyr = reference();
-    let found = matcher::find(&extract(&work, 1500, &test_pairs()), pyr, 0..pyr.levels.len()).expect("4K: map not found");
+    let found = matcher::find(
+        &extract(&work, 1500, &test_pairs()),
+        pyr,
+        0..pyr.levels.len(),
+    )
+    .expect("4K: map not found");
     let t = found.ref_to_work.then(&screen_to_work.inverse());
     let k = 3840.0 / 2000.0;
-    assert!((t.s / (0.939 * k) - 1.0).abs() < 0.02, "s={} (votes {})", t.s, found.votes);
-    assert!((t.tx + 363.4 * k).abs() < 12.0 && (t.ty + 411.3 * k).abs() < 12.0, "t=({},{})", t.tx, t.ty);
+    assert!(
+        (t.s / (0.939 * k) - 1.0).abs() < 0.02,
+        "s={} (votes {})",
+        t.s,
+        found.votes
+    );
+    assert!(
+        (t.tx + 363.4 * k).abs() < 12.0 && (t.ty + 411.3 * k).abs() < 12.0,
+        "t=({},{})",
+        t.tx,
+        t.ty
+    );
 }
 
-#[test] fn finds_far() { check("dam_far.png", 0.313, 426.7, 165.4); }
-#[test] fn finds_mid() { check("dam_mid.png", 0.939, -363.4, -411.3); }
-#[test] fn finds_near() { check("dam_near.png", 0.938, -884.7, 104.2); }
+#[test]
+fn finds_far() {
+    check("dam_far.png", 0.313, 426.7, 165.4);
+}
+#[test]
+fn finds_mid() {
+    check("dam_mid.png", 0.939, -363.4, -411.3);
+}
+#[test]
+fn finds_near() {
+    check("dam_near.png", 0.938, -884.7, 104.2);
+}
 
 #[test]
 fn hatch_marker_lands_on_hatch_icon() {
     let (t, _) = locate("dam_mid.png").unwrap();
     let cm = arc_overlay::maps::by_id("dam").unwrap().coord_map(512.0);
     let p = t.apply(cm.to_ref(3095.0, 1736.0));
-    assert!((p.0 - 976.0).abs() < 8.0 && (p.1 - 341.0).abs() < 8.0, "hatch at {p:?}");
+    assert!(
+        (p.0 - 976.0).abs() < 8.0 && (p.1 - 341.0).abs() < 8.0,
+        "hatch at {p:?}"
+    );
 }
 
 #[test]
 fn random_noise_is_not_the_map() {
-    let noise = image::GrayImage::from_fn(1000, 870, |x, y| image::Luma([((x * 7919 + y * 104729) % 251) as u8]));
+    let noise = image::GrayImage::from_fn(1000, 870, |x, y| {
+        image::Luma([((x * 7919 + y * 104729) % 251) as u8])
+    });
     let feats = extract(&noise, 1500, &test_pairs());
     let pyr = reference();
     assert!(matcher::find(&feats, pyr, 0..pyr.levels.len()).is_none());
 }
 
 fn detector() -> Detector {
-    let img = image::open("data/maps/dam/reference.png").expect("run the dam fetch first").to_luma8();
+    let img = image::open("data/maps/dam/reference.png")
+        .expect("run the dam fetch first")
+        .to_luma8();
     Detector::from_pyramids(vec![("dam", RefPyramid::build(&img, &test_pairs()))])
 }
 
 fn regions_for(img: &image::GrayImage) -> arc_overlay::config::Regions {
     let r = Config::default().regions;
     let (w, h) = (img.width() as f64, img.height() as f64);
-    arc_overlay::config::Regions { tab: r.tab.scaled(w, h), viewport: r.viewport.scaled(w, h),
-        detect: r.detect.scaled(w, h), panels: r.panels.iter().map(|p| p.scaled(w, h)).collect() }
+    arc_overlay::config::Regions {
+        tab: r.tab.scaled(w, h),
+        viewport: r.viewport.scaled(w, h),
+        detect: r.detect.scaled(w, h),
+        panels: r.panels.iter().map(|p| p.scaled(w, h)).collect(),
+    }
 }
 
 #[test]
 fn detector_finds_dam_and_tracks_fast() {
     let mut d = detector();
-    let img = image::open("tests/fixtures/dam_mid.png").unwrap().to_luma8();
+    let img = image::open("tests/fixtures/dam_mid.png")
+        .unwrap()
+        .to_luma8();
     let regions = regions_for(&img);
     let t0 = std::time::Instant::now();
-    let Detection::Found(v1) = d.detect(&img, &regions) else { panic!("not found") };
+    let Detection::Found(v1) = d.detect(&img, &regions) else {
+        panic!("not found")
+    };
     let full = t0.elapsed();
     assert_eq!(v1.map_id, "dam");
     let t1 = std::time::Instant::now();
-    let Detection::Found(v2) = d.detect(&img, &regions) else { panic!("lost track") };
+    let Detection::Found(v2) = d.detect(&img, &regions) else {
+        panic!("lost track")
+    };
     let track = t1.elapsed();
     assert!((v1.ref_to_screen.s - v2.ref_to_screen.s).abs() < 1e-3);
-    assert!(track < full, "tracking {track:?} should be faster than acquire {full:?}");
+    assert!(
+        track < full,
+        "tracking {track:?} should be faster than acquire {full:?}"
+    );
     eprintln!("acquire {full:?}, track {track:?}");
 }
 
@@ -98,21 +164,39 @@ fn detector_finds_dam_and_tracks_fast() {
 fn detector_reports_closed_on_black_screen() {
     let mut d = detector();
     let img = image::GrayImage::new(2000, 1125);
-    assert!(matches!(d.detect(&img, &regions_for(&img)), Detection::Closed));
+    assert!(matches!(
+        d.detect(&img, &regions_for(&img)),
+        Detection::Closed
+    ));
 }
 
 #[test]
 fn detector_fallback_recovers_on_zoom_jump() {
     let mut d = detector();
-    let mid = image::open("tests/fixtures/dam_mid.png").unwrap().to_luma8();
-    let far = image::open("tests/fixtures/dam_far.png").unwrap().to_luma8();
-    let Detection::Found(v_mid) = d.detect(&mid, &regions_for(&mid)) else { panic!("mid not found") };
+    let mid = image::open("tests/fixtures/dam_mid.png")
+        .unwrap()
+        .to_luma8();
+    let far = image::open("tests/fixtures/dam_far.png")
+        .unwrap()
+        .to_luma8();
+    let Detection::Found(v_mid) = d.detect(&mid, &regions_for(&mid)) else {
+        panic!("mid not found")
+    };
     assert_eq!(v_mid.map_id, "dam");
     // Jump from mid zoom (level 16) to far zoom (~level 7): tracking window fails, fallback finds far.
-    let Detection::Found(v_far) = d.detect(&far, &regions_for(&far)) else { panic!("far fallback failed") };
+    let Detection::Found(v_far) = d.detect(&far, &regions_for(&far)) else {
+        panic!("far fallback failed")
+    };
     assert_eq!(v_far.map_id, "dam");
-    assert!((v_far.ref_to_screen.s / 0.313 - 1.0).abs() < 0.02, "s={}", v_far.ref_to_screen.s);
-    assert!((v_far.ref_to_screen.tx - 426.7).abs() < 6.0 && (v_far.ref_to_screen.ty - 165.4).abs() < 6.0);
+    assert!(
+        (v_far.ref_to_screen.s / 0.313 - 1.0).abs() < 0.02,
+        "s={}",
+        v_far.ref_to_screen.s
+    );
+    assert!(
+        (v_far.ref_to_screen.tx - 426.7).abs() < 6.0
+            && (v_far.ref_to_screen.ty - 165.4).abs() < 6.0
+    );
 }
 
 #[test]
@@ -122,7 +206,9 @@ fn bench_detect_breakdown() {
     use std::time::Instant;
 
     let pairs = test_pairs();
-    let img = image::open("tests/fixtures/dam_mid.png").unwrap().to_luma8();
+    let img = image::open("tests/fixtures/dam_mid.png")
+        .unwrap()
+        .to_luma8();
     let regions = regions_for(&img);
     let pyr = reference();
 
@@ -177,7 +263,14 @@ fn bench_detect_breakdown() {
     let total_ref_feats: usize = pyr.levels.iter().map(|l| l.feats.pts.len()).sum();
     eprintln!(
         "dam_mid ({}x{} -> work {}x{}), work_feats={}, pyramid_levels={}, total_ref_feats={}, matched_level={}",
-        img.width(), img.height(), work.width(), work.height(), work_feats_count, pyr.levels.len(), total_ref_feats, found_level
+        img.width(),
+        img.height(),
+        work.width(),
+        work.height(),
+        work_feats_count,
+        pyr.levels.len(),
+        total_ref_feats,
+        found_level
     );
     for (li, lvl) in pyr.levels.iter().enumerate() {
         let t0 = Instant::now();
@@ -210,7 +303,10 @@ fn bench_detect_breakdown() {
             let feats_4k = extract(&work_4k, 1500, &pairs);
             let f_4k = matcher::find(&feats_4k, pyr, 0..pyr.levels.len()).expect("4K acquire");
             assert_eq!(f_4k.level, found_level);
-            eprintln!("4K dam_mid match: level={}, votes={}", f_4k.level, f_4k.votes);
+            eprintln!(
+                "4K dam_mid match: level={}, votes={}",
+                f_4k.level, f_4k.votes
+            );
         }
     }
 
@@ -233,16 +329,43 @@ fn bench_detect_breakdown() {
     }
 
     eprintln!("=== Median of {runs} runs (dam_mid 2000x1125) ===");
-    eprintln!("is_map_open:        {:>7.2} ms", med(&mut t_open).as_secs_f64() * 1000.0);
-    eprintln!("to_work:            {:>7.2} ms", med(&mut t_work).as_secs_f64() * 1000.0);
-    eprintln!("extract:            {:>7.2} ms", med(&mut t_extract).as_secs_f64() * 1000.0);
-    eprintln!("find (acquire):     {:>7.2} ms", med(&mut t_find_acq).as_secs_f64() * 1000.0);
-    eprintln!("find (track 3 lvl): {:>7.2} ms", med(&mut t_find_trk).as_secs_f64() * 1000.0);
-    eprintln!("Detector::detect acquire: {:>7.2} ms", med(&mut t_det_acq).as_secs_f64() * 1000.0);
-    eprintln!("Detector::detect track:   {:>7.2} ms", med(&mut t_det_trk).as_secs_f64() * 1000.0);
+    eprintln!(
+        "is_map_open:        {:>7.2} ms",
+        med(&mut t_open).as_secs_f64() * 1000.0
+    );
+    eprintln!(
+        "to_work:            {:>7.2} ms",
+        med(&mut t_work).as_secs_f64() * 1000.0
+    );
+    eprintln!(
+        "extract:            {:>7.2} ms",
+        med(&mut t_extract).as_secs_f64() * 1000.0
+    );
+    eprintln!(
+        "find (acquire):     {:>7.2} ms",
+        med(&mut t_find_acq).as_secs_f64() * 1000.0
+    );
+    eprintln!(
+        "find (track 3 lvl): {:>7.2} ms",
+        med(&mut t_find_trk).as_secs_f64() * 1000.0
+    );
+    eprintln!(
+        "Detector::detect acquire: {:>7.2} ms",
+        med(&mut t_det_acq).as_secs_f64() * 1000.0
+    );
+    eprintln!(
+        "Detector::detect track:   {:>7.2} ms",
+        med(&mut t_det_trk).as_secs_f64() * 1000.0
+    );
     eprintln!("=== Median of {runs} runs (4K 3840x2160) ===");
-    eprintln!("is_map_open (4K):   {:>7.2} ms", med(&mut t_open_4k).as_secs_f64() * 1000.0);
-    eprintln!("to_work (4K):       {:>7.2} ms", med(&mut t_work_4k).as_secs_f64() * 1000.0);
+    eprintln!(
+        "is_map_open (4K):   {:>7.2} ms",
+        med(&mut t_open_4k).as_secs_f64() * 1000.0
+    );
+    eprintln!(
+        "to_work (4K):       {:>7.2} ms",
+        med(&mut t_work_4k).as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
@@ -256,5 +379,8 @@ fn to_work_box_prefilter_maps_coordinates_like_plain_path() {
     let w = (detect.x1 as u32).min(3840) - detect.x0 as u32;
     let k = matcher::WORK_WIDTH as f64 / (w / 2 * 2) as f64; // box drops a trailing odd column
     let p = t.apply((detect.x0.floor() + 500.0, detect.y0.floor() + 300.0));
-    assert!((p.0 - 500.0 * k).abs() < 1.0 && (p.1 - 300.0 * k).abs() < 1.0, "{p:?} k={k}");
+    assert!(
+        (p.0 - 500.0 * k).abs() < 1.0 && (p.1 - 300.0 * k).abs() < 1.0,
+        "{p:?} k={k}"
+    );
 }

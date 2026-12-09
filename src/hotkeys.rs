@@ -72,14 +72,25 @@ mod tests {
         assert!(table.iter().any(|(_, a)| *a == Action::ToggleDebug));
         let groups_with_keys = cfg.groups.iter().filter(|g| !g.hotkey.is_empty()).count();
         assert_eq!(
-            table.iter().filter(|(_, a)| matches!(a, Action::ToggleGroup(_))).count(),
+            table
+                .iter()
+                .filter(|(_, a)| matches!(a, Action::ToggleGroup(_)))
+                .count(),
             groups_with_keys
         );
         // Verify specific bindings match Config::default() (Locked=0 -> ctrl+F7, Loot=1 -> ctrl+F6, Events=6 -> skipped)
         let locked_hk = HotKey::new(Some(Modifiers::CONTROL), Code::F7);
         let loot_hk = HotKey::new(Some(Modifiers::CONTROL), Code::F6);
-        assert!(table.iter().any(|(hk, a)| *hk == locked_hk && *a == Action::ToggleGroup(0)));
-        assert!(table.iter().any(|(hk, a)| *hk == loot_hk && *a == Action::ToggleGroup(1)));
+        assert!(
+            table
+                .iter()
+                .any(|(hk, a)| *hk == locked_hk && *a == Action::ToggleGroup(0))
+        );
+        assert!(
+            table
+                .iter()
+                .any(|(hk, a)| *hk == loot_hk && *a == Action::ToggleGroup(1))
+        );
         assert!(!table.iter().any(|(_, a)| *a == Action::ToggleGroup(6)));
     }
 
@@ -97,6 +108,10 @@ mod tests {
         cfg.hotkeys.toggle_overlay.clear();
         cfg.hotkeys.debug.clear();
         let table = build_table(&cfg).unwrap();
-        assert!(!table.iter().any(|(_, a)| matches!(a, Action::ToggleOverlay | Action::ToggleDebug)));
+        assert!(
+            !table
+                .iter()
+                .any(|(_, a)| matches!(a, Action::ToggleOverlay | Action::ToggleDebug))
+        );
     }
 }

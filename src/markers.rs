@@ -15,7 +15,10 @@ pub struct Marker {
 }
 
 #[derive(Deserialize)]
-struct Payload { #[serde(rename = "allData")] all_data: Vec<Marker> }
+struct Payload {
+    #[serde(rename = "allData")]
+    all_data: Vec<Marker>,
+}
 
 pub fn parse_markers(json: &str) -> anyhow::Result<Vec<Marker>> {
     Ok(serde_json::from_str::<Payload>(json)?.all_data)
@@ -23,7 +26,8 @@ pub fn parse_markers(json: &str) -> anyhow::Result<Vec<Marker>> {
 
 pub fn load_markers(path: &Path) -> anyhow::Result<Vec<Marker>> {
     use anyhow::Context;
-    let json = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let json =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     parse_markers(&json).with_context(|| format!("parsing {}", path.display()))
 }
 
@@ -44,7 +48,9 @@ mod tests {
     }
     #[test]
     fn load_error_names_the_file() {
-        let p = std::env::temp_dir().join("arcov-no-such-dir").join("markers.json");
+        let p = std::env::temp_dir()
+            .join("arcov-no-such-dir")
+            .join("markers.json");
         let e = format!("{:#}", load_markers(&p).unwrap_err());
         assert!(e.contains(&p.display().to_string()), "{e}");
     }

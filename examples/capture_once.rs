@@ -7,7 +7,12 @@ fn main() -> anyhow::Result<()> {
         if let Some(img) = cap.grab(std::time::Duration::from_millis(500)) {
             let elapsed = t0.elapsed();
             img.save(&out)?;
-            println!("saved {}x{} (first grab in {:?})", img.width(), img.height(), elapsed);
+            println!(
+                "saved {}x{} (first grab in {:?})",
+                img.width(),
+                img.height(),
+                elapsed
+            );
             return Ok(());
         }
     }

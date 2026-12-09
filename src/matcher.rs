@@ -1,6 +1,13 @@
-use crate::{features::{extract, hamming, Features, Pairs}, geom::{Rect, Similarity}};
-use image::{imageops, GrayImage};
-use std::{collections::HashMap, ops::Range, sync::atomic::{AtomicUsize, Ordering}};
+use crate::{
+    features::{Features, Pairs, extract, hamming},
+    geom::{Rect, Similarity},
+};
+use image::{GrayImage, imageops};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 pub const WORK_WIDTH: u32 = 1000;
 pub const MIN_VOTES: usize = 25;
@@ -8,30 +15,53 @@ const MIN_CROP: u32 = 64;
 const REF_FEATURES: usize = 8000;
 const MAX_HAMMING: u32 = 60;
 const RATIO: f32 = 0.8;
-const BIN: f32 = 4.0;       // translation vote bin, level pixels
+const BIN: f32 = 4.0; // translation vote bin, level pixels
 const INLIER_PX: f32 = 6.0; // match counts as inlier if within this of the voted shift
 
-pub struct Level { pub scale: f64, pub feats: Features }
-pub struct RefPyramid { pub levels: Vec<Level> }
+pub struct Level {
+    pub scale: f64,
+    pub feats: Features,
+}
+pub struct RefPyramid {
+    pub levels: Vec<Level>,
+}
 
 impl RefPyramid {
     pub fn build(reference: &GrayImage, pairs: &Pairs) -> RefPyramid {
         let mut scales = vec![];
         let mut s = 0.10f64;
-        while s <= 1.25 { scales.push(s); s *= 1.15; }
+        while s <= 1.25 {
+            scales.push(s);
+            s *= 1.15;
+        }
         let levels = std::thread::scope(|sc| {
-            let hs: Vec<_> = scales.iter().map(|&s| sc.spawn(move || {
-                let (w, h) = ((reference.width() as f64 * s) as u32, (reference.height() as f64 * s) as u32);
-                let img = imageops::resize(reference, w, h, imageops::FilterType::Triangle);
-                Level { scale: s, feats: extract(&img, REF_FEATURES, pairs) }
-            })).collect();
+            let hs: Vec<_> = scales
+                .iter()
+                .map(|&s| {
+                    sc.spawn(move || {
+                        let (w, h) = (
+                            (reference.width() as f64 * s) as u32,
+                            (reference.height() as f64 * s) as u32,
+                        );
+                        let img = imageops::resize(reference, w, h, imageops::FilterType::Triangle);
+                        Level {
+                            scale: s,
+                            feats: extract(&img, REF_FEATURES, pairs),
+                        }
+                    })
+                })
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         RefPyramid { levels }
     }
 }
 
-pub struct Found { pub ref_to_work: Similarity, pub votes: usize, pub level: usize }
+pub struct Found {
+    pub ref_to_work: Similarity,
+    pub votes: usize,
+    pub level: usize,
+}
 
 /// Crop the detect rect (pixels) out of the screen and scale it to WORK_WIDTH wide.
 /// Samples directly from `screen` with fixed-point bilinear interpolation (no intermediate crop).
@@ -42,7 +72,14 @@ pub fn to_work(screen: &GrayImage, detect: &Rect) -> (GrayImage, Similarity) {
     if w < MIN_CROP || h < MIN_CROP {
         // Degenerate detect rect (bad config / tiny screen): an empty work image yields no
         // features, so `find` returns None instead of dividing by zero.
-        return (GrayImage::new(1, 1), Similarity { s: 1.0, tx: 0.0, ty: 0.0 });
+        return (
+            GrayImage::new(1, 1),
+            Similarity {
+                s: 1.0,
+                tx: 0.0,
+                ty: 0.0,
+            },
+        );
     }
     let k = WORK_WIDTH as f64 / w as f64;
     // Nearest integer factor: a 4K screen's detect rect is ~1959 px → f = 2 (box to ~979 px,
@@ -53,8 +90,20 @@ pub fn to_work(screen: &GrayImage, detect: &Rect) -> (GrayImage, Similarity) {
         // covers screen [x0 + f·i, x0 + f·(i+1)), so screen = f·box + (x0, y0).
         let boxed = box_shrink(screen, x0, y0, w, h, f);
         let (bw, bh) = boxed.dimensions();
-        let (work, box_to_work) = to_work(&boxed, &Rect { x0: 0.0, y0: 0.0, x1: bw as f64, y1: bh as f64 });
-        let screen_to_box = Similarity { s: 1.0 / f as f64, tx: -(x0 as f64) / f as f64, ty: -(y0 as f64) / f as f64 };
+        let (work, box_to_work) = to_work(
+            &boxed,
+            &Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: bw as f64,
+                y1: bh as f64,
+            },
+        );
+        let screen_to_box = Similarity {
+            s: 1.0 / f as f64,
+            tx: -(x0 as f64) / f as f64,
+            ty: -(y0 as f64) / f as f64,
+        };
         return (work, screen_to_box.then(&box_to_work));
     }
     let out_w = WORK_WIDTH as usize;
@@ -96,8 +145,16 @@ pub fn to_work(screen: &GrayImage, detect: &Rect) -> (GrayImage, Similarity) {
         }
     }
 
-    let work = GrayImage::from_raw(out_w as u32, out_h as u32, out).expect("buffer matches out_w * out_h");
-    (work, Similarity { s: k, tx: -(x0 as f64) * k, ty: -(y0 as f64) * k })
+    let work =
+        GrayImage::from_raw(out_w as u32, out_h as u32, out).expect("buffer matches out_w * out_h");
+    (
+        work,
+        Similarity {
+            s: k,
+            tx: -(x0 as f64) * k,
+            ty: -(y0 as f64) * k,
+        },
+    )
 }
 
 type Match = ((f32, f32), (f32, f32));
@@ -125,7 +182,10 @@ fn box_shrink(screen: &GrayImage, x0: u32, y0: u32, w: u32, h: u32, f: u32) -> G
                 *a += px.iter().map(|&v| v as u32).sum::<u32>();
             }
         }
-        for (o, a) in out[(by * bw) as usize..((by + 1) * bw) as usize].iter_mut().zip(&acc) {
+        for (o, a) in out[(by * bw) as usize..((by + 1) * bw) as usize]
+            .iter_mut()
+            .zip(&acc)
+        {
             *o = ((a + area / 2) / area) as u8;
         }
     }
@@ -133,7 +193,11 @@ fn box_shrink(screen: &GrayImage, x0: u32, y0: u32, w: u32, h: u32, f: u32) -> G
 }
 
 #[inline(always)]
-fn match_slice_body(work_pts: &[(f32, f32)], work_desc: &[[u128; 2]], lvl: &Features) -> Vec<Match> {
+fn match_slice_body(
+    work_pts: &[(f32, f32)],
+    work_desc: &[[u128; 2]],
+    lvl: &Features,
+) -> Vec<Match> {
     let mut out = Vec::new();
     if lvl.desc.is_empty() {
         return out;
@@ -161,7 +225,11 @@ fn match_slice_body(work_pts: &[(f32, f32)], work_desc: &[[u128; 2]], lvl: &Feat
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "popcnt")]
-unsafe fn match_slice_popcnt(work_pts: &[(f32, f32)], work_desc: &[[u128; 2]], lvl: &Features) -> Vec<Match> {
+unsafe fn match_slice_popcnt(
+    work_pts: &[(f32, f32)],
+    work_desc: &[[u128; 2]],
+    lvl: &Features,
+) -> Vec<Match> {
     match_slice_body(work_pts, work_desc, lvl)
 }
 
@@ -186,13 +254,19 @@ fn matches(work: &Features, lvl: &Features) -> Vec<Match> {
     }
     let chunk_size = work.pts.len().div_ceil(n_chunks);
     let chunks: Vec<Vec<Match>> = std::thread::scope(|sc| {
-        let mut ranges = (0..work.pts.len()).step_by(chunk_size).map(|s| (s, (s + chunk_size).min(work.pts.len())));
+        let mut ranges = (0..work.pts.len())
+            .step_by(chunk_size)
+            .map(|s| (s, (s + chunk_size).min(work.pts.len())));
         let first = ranges.next().unwrap();
         let handles: Vec<_> = ranges
             .map(|(s, e)| sc.spawn(move || match_slice(&work.pts[s..e], &work.desc[s..e], lvl)))
             .collect();
         let mut out = Vec::with_capacity(handles.len() + 1);
-        out.push(match_slice(&work.pts[first.0..first.1], &work.desc[first.0..first.1], lvl));
+        out.push(match_slice(
+            &work.pts[first.0..first.1],
+            &work.desc[first.0..first.1],
+            lvl,
+        ));
         for h in handles {
             out.push(h.join().unwrap());
         }
@@ -210,25 +284,54 @@ fn matches(work: &Features, lvl: &Features) -> Vec<Match> {
 fn vote(ms: &[Match]) -> Option<((f32, f32), usize)> {
     let mut votes: HashMap<(i32, i32), usize> = HashMap::new();
     for (w, l) in ms {
-        let (cx, cy) = (((l.0 - w.0) / BIN).floor() as i32, ((l.1 - w.1) / BIN).floor() as i32);
-        for ox in -1..=1 { for oy in -1..=1 { *votes.entry((cx + ox, cy + oy)).or_default() += 1; } }
+        let (cx, cy) = (
+            ((l.0 - w.0) / BIN).floor() as i32,
+            ((l.1 - w.1) / BIN).floor() as i32,
+        );
+        for ox in -1..=1 {
+            for oy in -1..=1 {
+                *votes.entry((cx + ox, cy + oy)).or_default() += 1;
+            }
+        }
     }
-    let (&(cx, cy), _) = votes.iter().max_by_key(|(k, v)| (**v, std::cmp::Reverse(**k)))?;
+    let (&(cx, cy), _) = votes
+        .iter()
+        .max_by_key(|(k, v)| (**v, std::cmp::Reverse(**k)))?;
     let shift = ((cx as f32 + 0.5) * BIN, (cy as f32 + 0.5) * BIN);
-    let inl = ms.iter().filter(|(w, l)| ((l.0 - w.0) - shift.0).abs() <= INLIER_PX && ((l.1 - w.1) - shift.1).abs() <= INLIER_PX).count();
+    let inl = ms
+        .iter()
+        .filter(|(w, l)| {
+            ((l.0 - w.0) - shift.0).abs() <= INLIER_PX && ((l.1 - w.1) - shift.1).abs() <= INLIER_PX
+        })
+        .count();
     Some((shift, inl))
 }
 
-fn refine(pyr: &RefPyramid, li: usize, shift: (f32, f32), ms: &[Match], votes: usize) -> Option<Found> {
-    if votes < MIN_VOTES { return None; }
+fn refine(
+    pyr: &RefPyramid,
+    li: usize,
+    shift: (f32, f32),
+    ms: &[Match],
+    votes: usize,
+) -> Option<Found> {
+    if votes < MIN_VOTES {
+        return None;
+    }
     // Refine: least squares ref = s*work + t on inliers, with level px converted to ref px.
     let sc = pyr.levels[li].scale;
-    let pairs: Vec<_> = ms.iter()
-        .filter(|(w, l)| ((l.0 - w.0) - shift.0).abs() <= INLIER_PX && ((l.1 - w.1) - shift.1).abs() <= INLIER_PX)
+    let pairs: Vec<_> = ms
+        .iter()
+        .filter(|(w, l)| {
+            ((l.0 - w.0) - shift.0).abs() <= INLIER_PX && ((l.1 - w.1) - shift.1).abs() <= INLIER_PX
+        })
         .map(|(w, l)| ((w.0 as f64, w.1 as f64), (l.0 as f64 / sc, l.1 as f64 / sc)))
         .collect();
     let work_to_ref = Similarity::fit(&pairs)?;
-    Some(Found { ref_to_work: work_to_ref.inverse(), votes, level: li })
+    Some(Found {
+        ref_to_work: work_to_ref.inverse(),
+        votes,
+        level: li,
+    })
 }
 
 struct MatchTask {
@@ -243,7 +346,11 @@ struct MatchTask {
 /// Match `work` against the specified pyramid level indices in parallel, returning the best level
 /// by inlier count (breaking ties by earliest position in `levels`, identical to sequential scan).
 pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Option<Found> {
-    let valid: Vec<usize> = levels.iter().copied().filter(|&li| li < pyr.levels.len()).collect();
+    let valid: Vec<usize> = levels
+        .iter()
+        .copied()
+        .filter(|&li| li < pyr.levels.len())
+        .collect();
     if valid.is_empty() || work.pts.is_empty() {
         return None;
     }
@@ -253,7 +360,10 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
         let (shift, votes) = vote(&ms)?;
         return refine(pyr, li, shift, &ms, votes);
     }
-    let total_ops: usize = valid.iter().map(|&li| pyr.levels[li].feats.desc.len() * work.pts.len()).sum();
+    let total_ops: usize = valid
+        .iter()
+        .map(|&li| pyr.levels[li].feats.desc.len() * work.pts.len())
+        .sum();
     if total_ops == 0 {
         return None;
     }
@@ -269,7 +379,9 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
         if lvl_len == 0 {
             continue;
         }
-        let n_chunks = (lvl_len * work.pts.len()).div_ceil(target_ops).clamp(1, max_chunks);
+        let n_chunks = (lvl_len * work.pts.len())
+            .div_ceil(target_ops)
+            .clamp(1, max_chunks);
         chunk_counts[slot] = n_chunks;
         let base = work.pts.len() / n_chunks;
         let rem = work.pts.len() % n_chunks;
@@ -277,7 +389,14 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
         for chunk_idx in 0..n_chunks {
             let len = base + usize::from(chunk_idx < rem);
             let end = start + len;
-            tasks.push(MatchTask { slot, li, chunk_idx, start, end, cost: len * lvl_len });
+            tasks.push(MatchTask {
+                slot,
+                li,
+                chunk_idx,
+                start,
+                end,
+                cost: len * lvl_len,
+            });
             start = end;
         }
     }
@@ -295,7 +414,11 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
                 break;
             }
             let t = &tasks[idx];
-            let ms = match_slice(&work.pts[t.start..t.end], &work.desc[t.start..t.end], &pyr.levels[t.li].feats);
+            let ms = match_slice(
+                &work.pts[t.start..t.end],
+                &work.desc[t.start..t.end],
+                &pyr.levels[t.li].feats,
+            );
             local.push((t.slot, t.chunk_idx, ms));
         }
         local
@@ -315,7 +438,8 @@ pub fn find_in_levels(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Op
         })
     };
 
-    let mut level_chunks: Vec<Vec<Vec<Match>>> = chunk_counts.iter().map(|&c| vec![Vec::new(); c]).collect();
+    let mut level_chunks: Vec<Vec<Vec<Match>>> =
+        chunk_counts.iter().map(|&c| vec![Vec::new(); c]).collect();
     for batch in batches {
         for (slot, chunk_idx, ms) in batch {
             level_chunks[slot][chunk_idx] = ms;
@@ -365,9 +489,17 @@ mod tests {
             let (mut b1, mut b2, mut bi) = (u32::MAX, u32::MAX, 0usize);
             for (i, ld) in lvl.desc.iter().enumerate() {
                 let d = hamming(wd, ld);
-                if d < b1 { b2 = b1; b1 = d; bi = i; } else if d < b2 { b2 = d; }
+                if d < b1 {
+                    b2 = b1;
+                    b1 = d;
+                    bi = i;
+                } else if d < b2 {
+                    b2 = d;
+                }
             }
-            if b1 <= MAX_HAMMING && (b1 as f32) < RATIO * b2 as f32 { out.push((*wp, lvl.pts[bi])); }
+            if b1 <= MAX_HAMMING && (b1 as f32) < RATIO * b2 as f32 {
+                out.push((*wp, lvl.pts[bi]));
+            }
         }
         out
     }
@@ -375,10 +507,14 @@ mod tests {
     fn find_in_levels_seq(work: &Features, pyr: &RefPyramid, levels: &[usize]) -> Option<Found> {
         let mut best: Option<(usize, (f32, f32), Vec<Match>, usize)> = None;
         for &li in levels {
-            if li >= pyr.levels.len() { continue; }
+            if li >= pyr.levels.len() {
+                continue;
+            }
             let ms = matches_seq(work, &pyr.levels[li].feats);
             if let Some((shift, inl)) = vote(&ms) {
-                if best.as_ref().map_or(true, |b| inl > b.3) { best = Some((li, shift, ms, inl)); }
+                if best.as_ref().map_or(true, |b| inl > b.3) {
+                    best = Some((li, shift, ms, inl));
+                }
             }
         }
         let (li, shift, ms, votes) = best?;
@@ -409,7 +545,20 @@ mod tests {
     #[test]
     fn degenerate_detect_rect_yields_no_match_instead_of_panicking() {
         let screen = GrayImage::new(200, 100);
-        for r in [Rect { x0: 300.0, y0: 0.0, x1: 400.0, y1: 100.0 }, Rect { x0: 10.0, y0: 10.0, x1: 10.0, y1: 90.0 }] {
+        for r in [
+            Rect {
+                x0: 300.0,
+                y0: 0.0,
+                x1: 400.0,
+                y1: 100.0,
+            },
+            Rect {
+                x0: 10.0,
+                y0: 10.0,
+                x1: 10.0,
+                y1: 90.0,
+            },
+        ] {
             let (work, t) = to_work(&screen, &r);
             assert_eq!(work.dimensions(), (1, 1));
             assert!(t.s.is_finite());
@@ -421,10 +570,18 @@ mod tests {
         // Horizontal gradient inside a 2400x1200 screen, cropped with an out-of-bounds right edge.
         let screen = GrayImage::from_fn(2400, 1200, |x, _y| image::Luma([(x % 256) as u8]));
         let flat = GrayImage::from_pixel(2400, 1200, image::Luma([173]));
-        let rect = Rect { x0: 200.0, y0: 100.0, x1: 2600.0, y1: 1100.0 };
+        let rect = Rect {
+            x0: 200.0,
+            y0: 100.0,
+            x1: 2600.0,
+            y1: 1100.0,
+        };
         let (work, t) = to_work(&flat, &rect);
         assert_eq!(work.width(), WORK_WIDTH);
-        assert_eq!(work.height(), ((1000.0 * WORK_WIDTH as f64) / 2200.0).round() as u32);
+        assert_eq!(
+            work.height(),
+            ((1000.0 * WORK_WIDTH as f64) / 2200.0).round() as u32
+        );
         assert!(work.pixels().all(|p| p.0[0] == 173));
         // Screen (200, 100) maps to work (0, 0); screen (2400, 1100) maps to work (WORK_WIDTH, out_h).
         let p0 = t.apply((200.0, 100.0));
@@ -456,7 +613,10 @@ mod tests {
                 // Flip a few bits so Hamming distance is non-zero but <= MAX_HAMMING.
                 lvl.desc[idx] = [work.desc[k][0] ^ 0xFF, work.desc[k][1]];
             }
-            levels.push(Level { scale: 0.25 + li as f64 * 0.15, feats: lvl });
+            levels.push(Level {
+                scale: 0.25 + li as f64 * 0.15,
+                feats: lvl,
+            });
         }
         let pyr = RefPyramid { levels };
 
@@ -484,7 +644,11 @@ mod tests {
                     assert_eq!(p.ref_to_work.tx.to_bits(), s.ref_to_work.tx.to_bits());
                     assert_eq!(p.ref_to_work.ty.to_bits(), s.ref_to_work.ty.to_bits());
                 }
-                (p, s) => panic!("mismatch for {subset:?}: par={} seq={}", p.is_some(), s.is_some()),
+                (p, s) => panic!(
+                    "mismatch for {subset:?}: par={} seq={}",
+                    p.is_some(),
+                    s.is_some()
+                ),
             }
         }
     }

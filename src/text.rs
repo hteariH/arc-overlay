@@ -1,6 +1,8 @@
 use tiny_skia::Pixmap;
 
-pub struct Text { font: fontdue::Font }
+pub struct Text {
+    font: fontdue::Font,
+}
 
 impl Text {
     pub fn load() -> Option<Text> {
@@ -21,9 +23,14 @@ impl Text {
             for row in 0..m.height as i32 {
                 for col in 0..m.width as i32 {
                     let (dx, dy) = (gx + col, gy + row);
-                    if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
-                    let a = cov[(row * m.width as i32 + col) as usize] as u32 * rgba[3] as u32 / 255;
-                    if a == 0 { continue; }
+                    if dx < 0 || dy < 0 || dx >= w || dy >= h {
+                        continue;
+                    }
+                    let a =
+                        cov[(row * m.width as i32 + col) as usize] as u32 * rgba[3] as u32 / 255;
+                    if a == 0 {
+                        continue;
+                    }
                     let i = ((dy * w + dx) * 4) as usize;
                     for c in 0..3 {
                         let src = rgba[c] as u32 * a / 255;
@@ -45,7 +52,14 @@ mod tests {
     fn loads_system_font_and_draws_clipped_text() {
         let Some(text) = Text::load() else { return };
         let mut pm = Pixmap::new(120, 40).unwrap();
-        text.draw(&mut pm, "data: metaforge.app", -5.0, 25.0, 18.0, [255, 255, 255, 255]);
+        text.draw(
+            &mut pm,
+            "data: metaforge.app",
+            -5.0,
+            25.0,
+            18.0,
+            [255, 255, 255, 255],
+        );
         let opaque = pm.pixels().iter().filter(|p| p.alpha() > 0).count();
         assert!(opaque > 20, "expected rasterized text pixels, got {opaque}");
     }

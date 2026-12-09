@@ -11,11 +11,11 @@ use windows::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
-                MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassW, SM_CXSCREEN,
-                SM_CYSCREEN, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow,
-                TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE,
-                WM_CLOSE, WM_QUIT, IsWindow, WINDOW_DISPLAY_AFFINITY, WDA_NONE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                IsWindow, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassW,
+                SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow,
+                TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+                WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_QUIT, WNDCLASSW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -133,7 +133,15 @@ impl Overlay {
                 anyhow::bail!("SelectObject(DIB section) failed");
             }
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            Ok(Overlay { hwnd, mem_dc, bmp, old_bmp, bits: bits as *mut u8, w, h })
+            Ok(Overlay {
+                hwnd,
+                mem_dc,
+                bmp,
+                old_bmp,
+                bits: bits as *mut u8,
+                w,
+                h,
+            })
         }
     }
 
@@ -155,7 +163,10 @@ impl Overlay {
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let (pt_dst, pt_src) = (POINT { x: 0, y: 0 }, POINT { x: 0, y: 0 });
-            let size = SIZE { cx: self.w, cy: self.h };
+            let size = SIZE {
+                cx: self.w,
+                cy: self.h,
+            };
             if let Err(e) = UpdateLayeredWindow(
                 self.hwnd,
                 None,
@@ -175,7 +186,11 @@ impl Overlay {
     /// Capture exclusion is on by default; turning it off is only for diagnostics
     /// (examples/overlay_capture_check.rs uses it as a positive control).
     pub fn set_capture_excluded(&self, excluded: bool) -> windows::core::Result<()> {
-        let mode: WINDOW_DISPLAY_AFFINITY = if excluded { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        let mode: WINDOW_DISPLAY_AFFINITY = if excluded {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
         unsafe { SetWindowDisplayAffinity(self.hwnd, mode) }
     }
 

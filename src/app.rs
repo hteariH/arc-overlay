@@ -49,12 +49,17 @@ fn view_changed(old: Option<&MapView>, new: Option<&MapView>, viewport: &Rect) -
             }
             // Where each viewport corner's map point lands under the new transform.
             let old_to_new = sa.inverse().then(sb);
-            [(viewport.x0, viewport.y0), (viewport.x1, viewport.y0), (viewport.x0, viewport.y1), (viewport.x1, viewport.y1)]
-                .into_iter()
-                .any(|p| {
-                    let q = old_to_new.apply(p);
-                    (q.0 - p.0).hypot(q.1 - p.1) > REDRAW_MIN_PX
-                })
+            [
+                (viewport.x0, viewport.y0),
+                (viewport.x1, viewport.y0),
+                (viewport.x0, viewport.y1),
+                (viewport.x1, viewport.y1),
+            ]
+            .into_iter()
+            .any(|p| {
+                let q = old_to_new.apply(p);
+                (q.0 - p.0).hypot(q.1 - p.1) > REDRAW_MIN_PX
+            })
         }
         _ => true,
     }
@@ -66,7 +71,11 @@ const STALE_RESTART_OPEN: Duration = Duration::from_millis(500);
 const STALE_RESTART_CLOSED: Duration = Duration::from_secs(5);
 
 fn should_restart_stale(stale: bool, open: bool, last: Option<Instant>, now: Instant) -> bool {
-    let gap = if open { STALE_RESTART_OPEN } else { STALE_RESTART_CLOSED };
+    let gap = if open {
+        STALE_RESTART_OPEN
+    } else {
+        STALE_RESTART_CLOSED
+    };
     stale && last.is_none_or(|t| now.saturating_duration_since(t) >= gap)
 }
 
@@ -80,7 +89,8 @@ fn scale_regions(r: &Regions, w: f64, h: f64) -> Regions {
 }
 
 fn should_attempt_restart(closed: bool, last_restart: Option<Instant>, now: Instant) -> bool {
-    closed && last_restart.is_none_or(|t| now.saturating_duration_since(t) >= CAPTURE_RESTART_COOLDOWN)
+    closed
+        && last_restart.is_none_or(|t| now.saturating_duration_since(t) >= CAPTURE_RESTART_COOLDOWN)
 }
 
 fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<PreparedMap> {
@@ -101,7 +111,10 @@ fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<Prepared
 pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let cfg = Config::load_or_create(&exe_dir.join("config.toml"))?;
     let data = exe_dir.join("data");
-    log::info!("loading map data from {} (takes a few seconds)...", data.display());
+    log::info!(
+        "loading map data from {} (takes a few seconds)...",
+        data.display()
+    );
     let t_load = Instant::now();
     let mut detector = Detector::load(&data)?;
     let mut prepared: HashMap<&'static str, PreparedMap> = HashMap::new();
@@ -123,8 +136,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut last_restart: Option<Instant> = None;
     let mut last_stale_restart: Option<Instant> = None;
     let text = Text::load();
-    let mut pix =
-        tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow::anyhow!("pixmap {w}x{h}"))?;
+    let mut pix = tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow::anyhow!("pixmap {w}x{h}"))?;
 
     let mut enabled: Vec<bool> = cfg.groups.iter().map(|g| g.on).collect();
     let (mut shown, mut debug) = (true, false);
@@ -175,7 +187,9 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         }
         if shown && Instant::now() >= next {
             let open_before = view.is_some() || hint.is_some();
-            let mut grabbed = capturer.as_ref().and_then(|c| c.grab(Duration::from_millis(100)));
+            let mut grabbed = capturer
+                .as_ref()
+                .and_then(|c| c.grab(Duration::from_millis(100)));
             let stale = grabbed.is_none() && capturer.as_ref().is_some_and(Capturer::is_stale);
             if should_restart_stale(stale, open_before, last_stale_restart, Instant::now()) {
                 last_stale_restart = Some(Instant::now());
@@ -284,7 +298,12 @@ mod tests {
         let t1 = t0 + Duration::from_secs(1);
         assert!(should_restart_stale(true, true, Some(t0), t1));
         assert!(!should_restart_stale(true, false, Some(t0), t1));
-        assert!(should_restart_stale(true, false, Some(t0), t0 + STALE_RESTART_CLOSED));
+        assert!(should_restart_stale(
+            true,
+            false,
+            Some(t0),
+            t0 + STALE_RESTART_CLOSED
+        ));
     }
 
     use super::*;
@@ -311,24 +330,49 @@ mod tests {
     }
 
     fn mv(map_id: &'static str, s: f64, tx: f64, ty: f64) -> MapView {
-        MapView { map_id, ref_to_screen: crate::geom::Similarity { s, tx, ty }, votes: 100 }
+        MapView {
+            map_id,
+            ref_to_screen: crate::geom::Similarity { s, tx, ty },
+            votes: 100,
+        }
     }
 
     #[test]
     fn view_change_ignores_subpixel_refits() {
-        let vp = crate::geom::Rect { x0: 400.0, y0: 200.0, x1: 3400.0, y1: 2000.0 };
+        let vp = crate::geom::Rect {
+            x0: 400.0,
+            y0: 200.0,
+            x1: 3400.0,
+            y1: 2000.0,
+        };
         let a = mv("dam", 1.8, -300.0, 100.0);
         assert!(view_changed(None, Some(&a), &vp));
         assert!(view_changed(Some(&a), None, &vp));
         assert!(!view_changed(None, None, &vp));
         // tiny refit: 0.3 px shift and 0.005 % scale change
-        assert!(!view_changed(Some(&a), Some(&mv("dam", 1.80009, -299.7, 100.2)), &vp));
+        assert!(!view_changed(
+            Some(&a),
+            Some(&mv("dam", 1.80009, -299.7, 100.2)),
+            &vp
+        ));
         // pan by 2 px
-        assert!(view_changed(Some(&a), Some(&mv("dam", 1.8, -298.0, 100.0)), &vp));
+        assert!(view_changed(
+            Some(&a),
+            Some(&mv("dam", 1.8, -298.0, 100.0)),
+            &vp
+        ));
         // 0.2 % zoom
-        assert!(view_changed(Some(&a), Some(&mv("dam", 1.8036, -300.0, 100.0)), &vp));
+        assert!(view_changed(
+            Some(&a),
+            Some(&mv("dam", 1.8036, -300.0, 100.0)),
+            &vp
+        ));
         // other map, same transform
-        assert!(view_changed(Some(&a), Some(&mv("spaceport", 1.8, -300.0, 100.0)), &vp));
+        assert!(view_changed(
+            Some(&a),
+            Some(&mv("spaceport", 1.8, -300.0, 100.0)),
+            &vp
+        ));
     }
 
     #[test]
@@ -336,7 +380,15 @@ mod tests {
         let t0 = Instant::now();
         assert!(!should_attempt_restart(false, None, t0));
         assert!(should_attempt_restart(true, None, t0));
-        assert!(!should_attempt_restart(true, Some(t0), t0 + Duration::from_millis(1999)));
-        assert!(should_attempt_restart(true, Some(t0), t0 + Duration::from_secs(2)));
+        assert!(!should_attempt_restart(
+            true,
+            Some(t0),
+            t0 + Duration::from_millis(1999)
+        ));
+        assert!(should_attempt_restart(
+            true,
+            Some(t0),
+            t0 + Duration::from_secs(2)
+        ));
     }
 }
