@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
         points: &pts,
         view: Some(&view),
         viewport: regions.viewport,
+        panels: &regions.panels,
         debug: Some(format!(
             "{} votes={} s={:.3}",
             view.map_id, view.votes, view.ref_to_screen.s

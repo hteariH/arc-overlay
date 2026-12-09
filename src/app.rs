@@ -346,6 +346,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 points: &points,
                 view: if shown { view.as_ref() } else { None },
                 viewport: regions.viewport,
+                panels: &regions.panels,
                 debug: dbg,
                 hint: if shown { hint.clone() } else { None },
             };

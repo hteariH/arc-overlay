@@ -1,10 +1,12 @@
 use crate::{catalog::EntryId, geom::Rect, project::MapView, sprites::Sprites, text::Text};
-use tiny_skia::{Color, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
+use tiny_skia::{Color, Mask, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 pub struct Frame<'a> {
     pub points: &'a [(f32, f32, EntryId)],
     pub view: Option<&'a MapView>,
     pub viewport: Rect,
+    /// UI panels drawn over the map; markers are clipped away from them.
+    pub panels: &'a [Rect],
     pub debug: Option<String>,
     pub hint: Option<String>,
 }
@@ -14,9 +16,29 @@ pub fn parse_color(hex: &str) -> Color {
     Color::from_rgba8((v >> 16) as u8, (v >> 8) as u8, v as u8, 255)
 }
 
+/// Opaque inside the viewport, transparent outside it and inside every panel.
+fn map_area_mask(w: u32, h: u32, viewport: Rect, panels: &[Rect]) -> Option<Mask> {
+    let mut mask = Mask::new(w, h)?;
+    let span = |lo: f64, hi: f64, max: u32| {
+        let a = lo.round().clamp(0.0, max as f64) as usize;
+        let b = hi.round().clamp(0.0, max as f64) as usize;
+        a..b.max(a)
+    };
+    let stride = w as usize;
+    let data = mask.data_mut();
+    for (r, value) in std::iter::once((viewport, 255u8)).chain(panels.iter().map(|p| (*p, 0u8))) {
+        for y in span(r.y0, r.y1, h) {
+            data[y * stride + span(r.x0, r.x1, w).start..y * stride + span(r.x0, r.x1, w).end]
+                .fill(value);
+        }
+    }
+    Some(mask)
+}
+
 pub fn draw(pm: &mut Pixmap, sprites: &Sprites, f: &Frame, text: Option<&Text>) {
     pm.fill(Color::TRANSPARENT);
     let k = pm.height() as f32 / 2160.0;
+    let mask = map_area_mask(pm.width(), pm.height(), f.viewport, f.panels);
     for &(x, y, id) in f.points {
         let Some(sp) = sprites.get(id) else {
             continue;
@@ -27,7 +49,7 @@ pub fn draw(pm: &mut Pixmap, sprites: &Sprites, f: &Frame, text: Option<&Text>) 
             sp.pix.as_ref(),
             &PixmapPaint::default(),
             Transform::identity(),
-            None,
+            mask.as_ref(),
         );
     }
     let fs = (22.0 * k).max(11.0);
@@ -113,6 +135,7 @@ mod tests {
                 x1: 400.0,
                 y1: 300.0,
             },
+            panels: &[],
             debug: None,
             hint: None,
         };
@@ -145,6 +168,53 @@ mod tests {
         assert!(pm.pixels().iter().all(|p| p.alpha() == 0), "cleared");
     }
     #[test]
+    fn markers_are_clipped_to_the_map_area() {
+        let sprites = sprites();
+        let vp = Rect {
+            x0: 50.0,
+            y0: 60.0,
+            x1: 350.0,
+            y1: 280.0,
+        };
+        let panel = Rect {
+            x0: 250.0,
+            y0: 60.0,
+            x1: 350.0,
+            y1: 280.0,
+        };
+        let panels = [panel];
+        // Near the top edge, near the left edge and next to the panel.
+        let pts = [
+            (150.0f32, 65.0f32, 0usize),
+            (55.0, 150.0, 0),
+            (245.0, 150.0, 0),
+        ];
+        let mut pm = tiny_skia::Pixmap::new(400, 300).unwrap();
+        let frame = Frame {
+            points: &pts,
+            view: None,
+            viewport: vp,
+            panels: &panels,
+            debug: None,
+            hint: None,
+        };
+        draw(&mut pm, &sprites, &frame, None);
+        let mut inside = 0;
+        for y in 0..300u32 {
+            for x in 0..400u32 {
+                let a = pm.pixel(x, y).unwrap().alpha();
+                let in_map =
+                    vp.contains((x as f64, y as f64)) && !panel.contains((x as f64, y as f64));
+                if !in_map {
+                    assert_eq!(a, 0, "pixel ({x},{y}) outside the map area was drawn");
+                } else if a > 0 {
+                    inside += 1;
+                }
+            }
+        }
+        assert!(inside > 0, "markers still drawn inside the map area");
+    }
+    #[test]
     fn parses_colors() {
         let c = parse_color("#ff8000");
         assert!(
@@ -169,6 +239,7 @@ mod tests {
                 x1: 390.0,
                 y1: 290.0,
             },
+            panels: &[],
             debug: None,
             hint: None,
         };
@@ -189,6 +260,7 @@ mod tests {
             points: &[],
             view: None,
             viewport: vp,
+            panels: &[],
             debug: Some("dam votes=10 s=1.000".into()),
             hint: Some("hint".into()),
         };
