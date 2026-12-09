@@ -1,14 +1,17 @@
 use crate::{
     capture::Capturer,
+    catalog::{Catalog, Legend},
     config::{Config, Regions},
     detector::{Detection, Detector},
     fetch::{MapMeta, map_dir},
-    geom::Rect,
+    geom::{CoordMap, Rect},
     hotkeys::{Action, Hotkeys},
     maps, markers,
     overlay::Overlay,
     project::{self, MapView, PreparedMap},
     render::{self, Frame},
+    selection::Selection,
+    sprites::Sprites,
     text::Text,
 };
 use anyhow::Context;
@@ -93,7 +96,7 @@ fn should_attempt_restart(closed: bool, last_restart: Option<Instant>, now: Inst
         && last_restart.is_none_or(|t| now.saturating_duration_since(t) >= CAPTURE_RESTART_COOLDOWN)
 }
 
-fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<PreparedMap> {
+fn load_map(root: &Path, id: &str) -> anyhow::Result<(Vec<markers::Marker>, CoordMap)> {
     let dir = map_dir(root, id);
     let meta_path = dir.join("meta.json");
     let meta_json = std::fs::read_to_string(&meta_path)
@@ -101,15 +104,15 @@ fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<Prepared
     let meta: MapMeta = serde_json::from_str(&meta_json)
         .with_context(|| format!("parsing {}", meta_path.display()))?;
     let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
-    Ok(PreparedMap::new(
-        &markers::load_markers(&dir.join("markers.json"))?,
+    Ok((
+        markers::load_markers(&dir.join("markers.json"))?,
         def.coord_map(meta.tile_px),
-        cfg,
     ))
 }
 
 pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
-    let cfg = Config::load_or_create(&exe_dir.join("config.toml"))?;
+    let cfg_path = exe_dir.join("config.toml");
+    let mut cfg = Config::load_or_create(&cfg_path)?;
     let data = exe_dir.join("data");
     log::info!(
         "loading map data from {} (takes a few seconds)...",
@@ -117,16 +120,24 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     );
     let t_load = Instant::now();
     let mut detector = Detector::load(&data)?;
-    let mut prepared: HashMap<&'static str, PreparedMap> = HashMap::new();
+    let mut loaded: Vec<(&'static str, Vec<markers::Marker>, CoordMap)> = Vec::new();
     for id in detector.loaded_maps() {
-        match load_prepared(&data, id, &cfg) {
-            Ok(p) => {
-                log::info!("{id}: {} markers", p.markers.len());
-                prepared.insert(id, p);
-            }
+        match load_map(&data, id) {
+            Ok((ms, coord)) => loaded.push((id, ms, coord)),
             Err(e) => log::error!("{id}: markers: {e:#}"),
         }
     }
+    let catalog = Catalog::embedded();
+    let legend = Legend::build(&catalog, loaded.iter().flat_map(|(_, ms, _)| ms.iter()));
+    let prepared: HashMap<&'static str, PreparedMap> = loaded
+        .iter()
+        .map(|(id, ms, coord)| {
+            let p = PreparedMap::new(ms, *coord, &legend);
+            log::info!("{id}: {} markers", p.markers.len());
+            (*id, p)
+        })
+        .collect();
+    log::info!("legend: {} marker types", legend.entries.len());
     log::info!("map data loaded in {:.1?}", t_load.elapsed());
     let mut overlay = Overlay::new()?;
     let (w, h) = overlay.size();
@@ -137,9 +148,13 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut last_stale_restart: Option<Instant> = None;
     let text = Text::load();
     let mut pix = tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow::anyhow!("pixmap {w}x{h}"))?;
-
-    let mut enabled: Vec<bool> = cfg.groups.iter().map(|g| g.on).collect();
-    let (mut shown, mut debug) = (true, false);
+    let sprites = Sprites::build(
+        &legend,
+        &data.join("icons"),
+        cfg.marker_size_px * h as f32 / 2160.0,
+    );
+    let mut sel = Selection::new(&cfg.show, &legend);
+    let mut debug = false;
     let mut view: Option<MapView> = None;
     let mut hint: Option<String> = None;
     let mut dirty = true;
@@ -150,16 +165,22 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
 
     while overlay.pump() {
         for a in hotkeys.poll() {
+            let mut changed = true;
             match a {
                 Action::ToggleOverlay => {
-                    shown = !shown;
+                    sel.set_overlay(!sel.overlay());
                     next = Instant::now(); // re-detect right away instead of showing a stale view
                 }
-                Action::ToggleDebug => debug = !debug,
-                Action::ToggleGroup(i) => {
-                    if let Some(e) = enabled.get_mut(i) {
-                        *e = !*e;
-                    }
+                Action::ToggleDebug => {
+                    debug = !debug;
+                    changed = false;
+                }
+                Action::ToggleCategory(c) => sel.toggle_category(&c),
+            }
+            if changed {
+                cfg.show = sel.to_show();
+                if let Err(e) = cfg.save(&cfg_path) {
+                    log::warn!("cannot save {}: {e:#}", cfg_path.display());
                 }
             }
             dirty = true;
@@ -185,6 +206,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             hint = None;
             dirty = true;
         }
+        let shown = sel.overlay();
         if shown && Instant::now() >= next {
             let open_before = view.is_some() || hint.is_some();
             let mut grabbed = capturer
@@ -257,7 +279,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             let points = match (shown, &view) {
                 (true, Some(v)) => prepared
                     .get(v.map_id)
-                    .map(|p| project::visible(p, v, &regions, &enabled))
+                    .map(|p| project::visible(p, v, &regions, &sel))
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
@@ -279,7 +301,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 debug: dbg,
                 hint: if shown { hint.clone() } else { None },
             };
-            render::draw(&mut pix, &cfg, &frame, text.as_ref());
+            render::draw(&mut pix, &sprites, &frame, text.as_ref());
             overlay.present(&pix);
             dirty = false;
         }

@@ -1,13 +1,8 @@
-use crate::{
-    config::{Config, Glyph},
-    geom::Rect,
-    project::MapView,
-    text::Text,
-};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use crate::{catalog::EntryId, geom::Rect, project::MapView, sprites::Sprites, text::Text};
+use tiny_skia::{Color, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 pub struct Frame<'a> {
-    pub points: &'a [(f32, f32, usize)],
+    pub points: &'a [(f32, f32, EntryId)],
     pub view: Option<&'a MapView>,
     pub viewport: Rect,
     pub debug: Option<String>,
@@ -19,57 +14,21 @@ pub fn parse_color(hex: &str) -> Color {
     Color::from_rgba8((v >> 16) as u8, (v >> 8) as u8, v as u8, 255)
 }
 
-fn glyph_path(g: Glyph, x: f32, y: f32, r: f32) -> Option<tiny_skia::Path> {
-    let mut pb = PathBuilder::new();
-    match g {
-        Glyph::Circle => pb.push_circle(x, y, r),
-        Glyph::Square => pb.push_rect(tiny_skia::Rect::from_xywh(x - r, y - r, 2.0 * r, 2.0 * r)?),
-        Glyph::Diamond => {
-            pb.move_to(x, y - r * 1.3);
-            pb.line_to(x + r * 1.3, y);
-            pb.line_to(x, y + r * 1.3);
-            pb.line_to(x - r * 1.3, y);
-            pb.close();
-        }
-        Glyph::Triangle => {
-            pb.move_to(x, y - r * 1.2);
-            pb.line_to(x + r * 1.1, y + r * 0.8);
-            pb.line_to(x - r * 1.1, y + r * 0.8);
-            pb.close();
-        }
-    }
-    pb.finish()
-}
-
-pub fn draw(pm: &mut Pixmap, cfg: &Config, f: &Frame, text: Option<&Text>) {
+pub fn draw(pm: &mut Pixmap, sprites: &Sprites, f: &Frame, text: Option<&Text>) {
     pm.fill(Color::TRANSPARENT);
     let k = pm.height() as f32 / 2160.0;
-    let r = (7.0 * k).max(3.0);
-    let outline = Stroke {
-        width: (2.0 * k).max(1.0),
-        ..Stroke::default()
-    };
-    let mut dark = Paint::default();
-    dark.set_color_rgba8(0, 0, 0, 220);
-    dark.anti_alias = true;
-    for &(x, y, g) in f.points {
-        let Some(group) = cfg.groups.get(g) else {
+    for &(x, y, id) in f.points {
+        let Some(sp) = sprites.get(id) else {
             continue;
         };
-        let Some(path) = glyph_path(group.glyph, x, y, r) else {
-            continue;
-        };
-        let mut paint = Paint::default();
-        paint.set_color(parse_color(&group.color));
-        paint.anti_alias = true;
-        pm.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
+        pm.draw_pixmap(
+            (x - sp.anchor.0).round() as i32,
+            (y - sp.anchor.1).round() as i32,
+            sp.pix.as_ref(),
+            &PixmapPaint::default(),
             Transform::identity(),
             None,
         );
-        pm.stroke_path(&path, &dark, &outline, Transform::identity(), None);
     }
     let fs = (22.0 * k).max(11.0);
     if let Some(t) = text {
@@ -121,10 +80,28 @@ pub fn draw(pm: &mut Pixmap, cfg: &Config, f: &Frame, text: Option<&Text>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, geom::Rect};
+    use crate::{
+        catalog::{Catalog, Legend},
+        geom::Rect,
+        markers::Marker,
+    };
+    fn sprites() -> Sprites {
+        let m = Marker {
+            id: "x".into(),
+            lat: 0.0,
+            lng: 0.0,
+            category: "containers".into(),
+            subcategory: "weapon_case".into(),
+            behind_locked_door: false,
+            instance_name: None,
+        };
+        let legend = Legend::build(&Catalog::embedded(), [&m]);
+        Sprites::build(&legend, std::path::Path::new("no-such-icons-dir"), 30.0)
+    }
     #[test]
-    fn draws_glyph_pixels_and_clears() {
-        let cfg = Config::default();
+    fn draws_sprite_at_anchor_and_clears() {
+        let sprites = sprites();
+        let sp = sprites.get(0).unwrap();
         let mut pm = tiny_skia::Pixmap::new(400, 300).unwrap();
         let pts = [(100.0f32, 100.0f32, 0usize)];
         let frame = Frame {
@@ -139,11 +116,22 @@ mod tests {
             debug: None,
             hint: None,
         };
-        draw(&mut pm, &cfg, &frame, None);
-        assert!(
-            pm.pixel(100, 100).unwrap().alpha() > 200,
-            "glyph centre opaque"
+        draw(&mut pm, &sprites, &frame, None);
+        let (ox, oy) = (
+            (100.0 - sp.anchor.0).round() as u32,
+            (100.0 - sp.anchor.1).round() as u32,
         );
+        let mut opaque = 0;
+        for y in 0..sp.pix.height() {
+            for x in 0..sp.pix.width() {
+                let a = sp.pix.pixel(x, y).unwrap().alpha();
+                if a == 255 {
+                    opaque += 1;
+                    assert_eq!(pm.pixel(ox + x, oy + y).unwrap().alpha(), 255);
+                }
+            }
+        }
+        assert!(opaque > 0, "sprite has opaque pixels");
         assert_eq!(
             pm.pixel(300, 50).unwrap().alpha(),
             0,
@@ -153,8 +141,8 @@ mod tests {
             points: &[],
             ..frame
         };
-        draw(&mut pm, &cfg, &empty, None);
-        assert_eq!(pm.pixel(100, 100).unwrap().alpha(), 0, "cleared");
+        draw(&mut pm, &sprites, &empty, None);
+        assert!(pm.pixels().iter().all(|p| p.alpha() == 0), "cleared");
     }
     #[test]
     fn parses_colors() {
@@ -168,17 +156,10 @@ mod tests {
         assert_eq!(fallback, Color::WHITE);
     }
     #[test]
-    fn draws_all_glyph_variants_and_skips_invalid_group() {
-        let cfg = Config::default();
+    fn skips_unknown_entry_ids() {
+        let sprites = sprites();
         let mut pm = tiny_skia::Pixmap::new(400, 300).unwrap();
-        // Default groups: 0=Diamond, 1=Circle, 2=Triangle, 3=Square; 99=out-of-bounds
-        let pts = [
-            (50.0, 50.0, 0),
-            (100.0, 50.0, 1),
-            (150.0, 50.0, 2),
-            (200.0, 50.0, 3),
-            (250.0, 50.0, 99),
-        ];
+        let pts = [(250.0, 150.0, 99usize)];
         let frame = Frame {
             points: &pts,
             view: None,
@@ -191,22 +172,12 @@ mod tests {
             debug: None,
             hint: None,
         };
-        draw(&mut pm, &cfg, &frame, None);
-        for x in [50u32, 100, 150, 200] {
-            assert!(
-                pm.pixel(x, 50).unwrap().alpha() > 200,
-                "glyph at x={x} should be opaque"
-            );
-        }
-        assert_eq!(
-            pm.pixel(250, 50).unwrap().alpha(),
-            0,
-            "invalid group index ignored"
-        );
+        draw(&mut pm, &sprites, &frame, None);
+        assert!(pm.pixels().iter().all(|p| p.alpha() == 0));
     }
     #[test]
     fn draws_debug_viewport_border_and_optional_text() {
-        let cfg = Config::default();
+        let sprites = sprites();
         let mut pm = tiny_skia::Pixmap::new(400, 300).unwrap();
         let vp = Rect {
             x0: 20.0,
@@ -221,7 +192,7 @@ mod tests {
             debug: Some("dam votes=10 s=1.000".into()),
             hint: Some("hint".into()),
         };
-        draw(&mut pm, &cfg, &frame, Text::load().as_ref());
+        draw(&mut pm, &sprites, &frame, Text::load().as_ref());
         // Top border of debug viewport rectangle at (200, 30) should be green
         let p = pm.pixel(200, 30).unwrap();
         assert!(
