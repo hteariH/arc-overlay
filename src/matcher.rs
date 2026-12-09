@@ -4,6 +4,7 @@ use std::{collections::HashMap, ops::Range};
 
 pub const WORK_WIDTH: u32 = 1000;
 pub const MIN_VOTES: usize = 25;
+const MIN_CROP: u32 = 64;
 const REF_FEATURES: usize = 8000;
 const MAX_HAMMING: u32 = 60;
 const RATIO: f32 = 0.8;
@@ -37,6 +38,11 @@ pub fn to_work(screen: &GrayImage, detect: &Rect) -> (GrayImage, Similarity) {
     let (x0, y0) = (detect.x0.max(0.0) as u32, detect.y0.max(0.0) as u32);
     let w = (detect.x1 as u32).min(screen.width()).saturating_sub(x0);
     let h = (detect.y1 as u32).min(screen.height()).saturating_sub(y0);
+    if w < MIN_CROP || h < MIN_CROP {
+        // Degenerate detect rect (bad config / tiny screen): an empty work image yields no
+        // features, so `find` returns None instead of dividing by zero.
+        return (GrayImage::new(1, 1), Similarity { s: 1.0, tx: 0.0, ty: 0.0 });
+    }
     let crop = imageops::crop_imm(screen, x0, y0, w, h).to_image();
     let k = WORK_WIDTH as f64 / w as f64;
     let work = imageops::resize(&crop, WORK_WIDTH, (h as f64 * k).round() as u32, imageops::FilterType::Triangle);
@@ -88,4 +94,19 @@ pub fn find(work: &Features, pyr: &RefPyramid, levels: Range<usize>) -> Option<F
         .collect();
     let work_to_ref = Similarity::fit(&pairs)?;
     Some(Found { ref_to_work: work_to_ref.inverse(), votes, level: li })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn degenerate_detect_rect_yields_no_match_instead_of_panicking() {
+        let screen = GrayImage::new(200, 100);
+        for r in [Rect { x0: 300.0, y0: 0.0, x1: 400.0, y1: 100.0 }, Rect { x0: 10.0, y0: 10.0, x1: 10.0, y1: 90.0 }] {
+            let (work, t) = to_work(&screen, &r);
+            assert_eq!(work.dimensions(), (1, 1));
+            assert!(t.s.is_finite());
+        }
+    }
 }
