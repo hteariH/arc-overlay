@@ -14,7 +14,7 @@ use windows::{
                 MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassW, SM_CXSCREEN,
                 SM_CYSCREEN, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow,
                 TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE,
-                WM_DESTROY, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WM_CLOSE, WM_QUIT, IsWindow, WINDOW_DISPLAY_AFFINITY, WDA_NONE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
                 WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
@@ -30,7 +30,10 @@ pub fn rgba_to_bgra_in_place(buf: &mut [u8]) {
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        if m == WM_DESTROY {
+        // Close request (e.g. Alt+F4 / taskkill): end the message loop; Overlay's Drop destroys
+        // the window. WM_DESTROY itself posts nothing, so Drop and new()'s error rollback don't
+        // leave a stray WM_QUIT behind.
+        if m == WM_CLOSE {
             PostQuitMessage(0);
             return LRESULT(0);
         }
@@ -123,6 +126,12 @@ impl Overlay {
                 }
             };
             let old_bmp = SelectObject(mem_dc, bmp.into());
+            if old_bmp.is_invalid() {
+                let _ = DeleteObject(bmp.into());
+                let _ = DeleteDC(mem_dc);
+                let _ = DestroyWindow(hwnd);
+                anyhow::bail!("SelectObject(DIB section) failed");
+            }
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Ok(Overlay { hwnd, mem_dc, bmp, old_bmp, bits: bits as *mut u8, w, h })
         }
@@ -163,6 +172,13 @@ impl Overlay {
         }
     }
 
+    /// Capture exclusion is on by default; turning it off is only for diagnostics
+    /// (examples/overlay_capture_check.rs uses it as a positive control).
+    pub fn set_capture_excluded(&self, excluded: bool) -> windows::core::Result<()> {
+        let mode: WINDOW_DISPLAY_AFFINITY = if excluded { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        unsafe { SetWindowDisplayAffinity(self.hwnd, mode) }
+    }
+
     pub fn pump(&self) -> bool {
         unsafe {
             let mut msg = MSG::default();
@@ -181,12 +197,12 @@ impl Overlay {
 impl Drop for Overlay {
     fn drop(&mut self) {
         unsafe {
-            if !self.old_bmp.is_invalid() {
-                SelectObject(self.mem_dc, self.old_bmp);
-            }
+            SelectObject(self.mem_dc, self.old_bmp);
             let _ = DeleteObject(self.bmp.into());
             let _ = DeleteDC(self.mem_dc);
-            let _ = DestroyWindow(self.hwnd);
+            if IsWindow(Some(self.hwnd)).as_bool() {
+                let _ = DestroyWindow(self.hwnd);
+            }
         }
     }
 }
