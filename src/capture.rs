@@ -1,0 +1,133 @@
+use image::GrayImage;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::Duration,
+};
+use windows_capture::{
+    capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
+    frame::Frame,
+    graphics_capture_api::InternalCaptureControl,
+    monitor::Monitor,
+    settings::{
+        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+        MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+    },
+};
+
+pub fn bgra_to_gray(buf: &[u8], w: u32, h: u32) -> GrayImage {
+    let mut out = GrayImage::new(w, h);
+    for (dst, px) in out.as_mut().iter_mut().zip(buf.chunks_exact(4)) {
+        // integer BT.601: (77 R + 150 G + 29 B) >> 8
+        *dst = ((77 * px[2] as u32 + 150 * px[1] as u32 + 29 * px[0] as u32) >> 8) as u8;
+    }
+    out
+}
+
+struct Shared {
+    want: AtomicBool,
+    tx: Mutex<mpsc::SyncSender<GrayImage>>,
+}
+
+struct Handler {
+    shared: Arc<Shared>,
+    scratch: Vec<u8>,
+}
+
+impl GraphicsCaptureApiHandler for Handler {
+    type Flags = Arc<Shared>;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        Ok(Handler { shared: ctx.flags, scratch: Vec::new() })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        _c: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        if !self.shared.want.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let fb = frame.buffer()?;
+        let (w, h) = (fb.width(), fb.height());
+        let raw = fb.as_nopadding_buffer(&mut self.scratch);
+        let gray = bgra_to_gray(raw, w, h);
+        let _ = self.shared.tx.lock().unwrap().try_send(gray);
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        log::warn!("capture closed");
+        Ok(())
+    }
+}
+
+pub struct Capturer {
+    shared: Arc<Shared>,
+    rx: mpsc::Receiver<GrayImage>,
+    _control: CaptureControl<Handler, Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl Capturer {
+    pub fn start_primary() -> anyhow::Result<Capturer> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let shared = Arc::new(Shared { want: AtomicBool::new(false), tx: Mutex::new(tx) });
+        let settings = Settings::new(
+            Monitor::primary()?,
+            CursorCaptureSettings::WithoutCursor,
+            DrawBorderSettings::WithoutBorder,
+            SecondaryWindowSettings::Default,
+            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(30)),
+            DirtyRegionSettings::Default,
+            ColorFormat::Bgra8,
+            shared.clone(),
+        );
+        let control = Handler::start_free_threaded(settings)
+            .map_err(|e| anyhow::anyhow!("capture start: {e}"))?;
+        Ok(Capturer { shared, rx, _control: control })
+    }
+
+    /// Request the next frame. WGC only delivers frames when the screen changes; on a static
+    /// screen this returns None after `timeout`, and the caller keeps its previous result.
+    pub fn grab(&self, timeout: Duration) -> Option<GrayImage> {
+        while self.rx.try_recv().is_ok() {}
+        self.shared.want.store(true, Ordering::Release);
+        self.rx.recv_timeout(timeout).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_bgra_to_luma() {
+        // white, black, pure red (B,G,R,A order)
+        let buf = [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 255, 255];
+        let g = bgra_to_gray(&buf, 3, 1);
+        assert_eq!(g.get_pixel(0, 0).0[0], 255);
+        assert_eq!(g.get_pixel(1, 0).0[0], 0);
+        assert_eq!(g.get_pixel(2, 0).0[0], 76); // 0.299*255 ≈ 76
+    }
+
+    #[test]
+    fn converts_green_blue_and_multidim() {
+        // 2x2 image in B,G,R,A order:
+        // (0,0)=pure green, (1,0)=pure blue, (0,1)=mid gray, (1,1)=red with zero alpha
+        let buf = [
+            0, 255, 0, 255,
+            255, 0, 0, 255,
+            128, 128, 128, 255,
+            0, 0, 255, 0,
+        ];
+        let g = bgra_to_gray(&buf, 2, 2);
+        assert_eq!(g.get_pixel(0, 0).0[0], 149); // (150 * 255) >> 8
+        assert_eq!(g.get_pixel(1, 0).0[0], 28);  // (29 * 255) >> 8
+        assert_eq!(g.get_pixel(0, 1).0[0], 128);
+        assert_eq!(g.get_pixel(1, 1).0[0], 76);  // alpha ignored
+    }
+}
