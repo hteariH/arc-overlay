@@ -1,4 +1,5 @@
 pub mod config;
+pub mod detector;
 pub mod features;
 pub mod fetch;
 pub mod geom;
