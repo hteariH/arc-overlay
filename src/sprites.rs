@@ -153,17 +153,28 @@ fn icon_pixmap(icon: &RgbaImage, box_px: u32, tint: Option<&str>) -> Option<Pixm
         ((iw as f32 * k).round() as u32).max(1),
         ((ih as f32 * k).round() as u32).max(1),
     );
-    let small = image::imageops::resize(icon, w, h, FilterType::Lanczos3);
+    // Resize in premultiplied space so transparent pixels' rgb cannot bleed into the edges.
+    let mut pre = icon.clone();
+    for px in pre.pixels_mut() {
+        let a = px.0[3] as u32;
+        for c in &mut px.0[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    let small = image::imageops::resize(&pre, w, h, FilterType::Lanczos3);
     let tint = tint.map(parse_color);
     let mut pm = Pixmap::new(w, h)?;
     for (dst, px) in pm.pixels_mut().iter_mut().zip(small.pixels()) {
         let [mut r, mut g, mut b, a] = px.0;
         if let Some(t) = tint {
-            r = (t.red() * 255.0).round() as u8;
-            g = (t.green() * 255.0).round() as u8;
-            b = (t.blue() * 255.0).round() as u8;
+            let m = |v: f32| (((v * 255.0).round() as u32 * a as u32 + 127) / 255) as u8;
+            r = m(t.red());
+            g = m(t.green());
+            b = m(t.blue());
         }
-        *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+        // Lanczos ringing can push a channel above alpha; clamp to a valid premultiplied pixel.
+        *dst = tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)
+            .unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
     }
     Some(pm)
 }
@@ -278,6 +289,30 @@ mod tests {
         assert_eq!((none.pix.width(), none.pix.height()), (30, 30));
         assert_eq!(none.anchor, (15.0, 15.0));
         assert!(none.pix.pixel(15, 15).unwrap().alpha() > 240);
+    }
+
+    #[test]
+    fn untinted_resize_has_no_dark_fringe() {
+        // White disc-ish square with a (0,0,0,0) border, downscaled: edges must stay white.
+        let mut img = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        for y in 10..54 {
+            for x in 10..54 {
+                img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let s = build_sprite(&style(Variant::None, None), Some(&img), "containers", 30.0);
+        let mut seen_partial = false;
+        for px in s.pix.pixels() {
+            if px.alpha() > 0 {
+                let d = px.demultiply();
+                assert!(
+                    d.red() >= 200 && d.green() >= 200 && d.blue() >= 200,
+                    "dark fringe: {d:?}"
+                );
+                seen_partial |= px.alpha() < 255;
+            }
+        }
+        assert!(seen_partial, "test should include edge pixels");
     }
 
     #[test]
