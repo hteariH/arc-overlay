@@ -119,6 +119,9 @@ impl Capturer {
         // No draining: every frame in the channel was requested (the session starts armed so
         // its first frame is kept; a frame that finished converting after a previous timeout is
         // still the newest one, since any later frame would have set `missed`).
+        if let Ok(late) = self.rx.try_recv() {
+            return Some(late); // a buffered frame would make the armed one hit a full channel
+        }
         self.shared.want.store(true, Ordering::Release);
         let got = self.rx.recv_timeout(timeout).ok();
         // Always disarm: on timeout, and also when the frame we got was one already in flight
