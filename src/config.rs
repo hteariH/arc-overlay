@@ -1,6 +1,27 @@
 use crate::{geom::Rect, markers::Marker};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+/// What the user chose to show (tray menu / hotkeys). Empty maps = use catalogue defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Show {
+    pub overlay: bool,
+    pub categories: BTreeMap<String, bool>,
+    /// Enabled subcategory keys per category; "*" = every subcategory present.
+    pub subcategories: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Show {
+            overlay: true,
+            categories: BTreeMap::new(),
+            subcategories: BTreeMap::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,9 +44,18 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Hotkeys {
     pub toggle_overlay: String,
     pub debug: String,
+    /// Category key -> hotkey that toggles the category's master switch.
+    pub categories: BTreeMap<String, String>,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Config::default().hotkeys
+    }
 }
 
 /// All rects are fractions of the screen (0..1), measured on the 16:9 map screen.
@@ -42,6 +72,7 @@ pub struct Regions {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     pub detect_interval_ms_closed: u64,
     pub detect_interval_ms_open: u64,
@@ -49,6 +80,9 @@ pub struct Config {
     pub regions: Regions,
     #[serde(rename = "group")]
     pub groups: Vec<Group>,
+    /// Marker size at 2160 px screen height; scaled by `screen_h / 2160`.
+    pub marker_size_px: f32,
+    pub show: Show,
 }
 
 fn g(name: &str, color: &str, glyph: Glyph, on: bool, hotkey: &str, patterns: &[&str]) -> Group {
@@ -77,7 +111,16 @@ impl Default for Config {
             hotkeys: Hotkeys {
                 toggle_overlay: "ctrl+F5".into(),
                 debug: "ctrl+F12".into(),
+                categories: crate::catalog::MENU_ORDER
+                    .iter()
+                    .zip([
+                        "ctrl+F6", "ctrl+F7", "ctrl+F8", "ctrl+F9", "ctrl+F10", "ctrl+F11",
+                    ])
+                    .map(|(c, k)| (c.to_string(), k.to_string()))
+                    .collect(),
             },
+            marker_size_px: 30.0,
+            show: Show::default(),
             regions: Regions {
                 tab: r(975.0, 24.0, 1063.0, 68.0),
                 viewport: r(50.0, 117.0, 1950.0, 1008.0),
@@ -154,6 +197,14 @@ fn matches(p: &str, m: &Marker) -> bool {
 }
 
 impl Config {
+    /// Atomic save: write `<path>.tmp`, then rename over `path`.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        use anyhow::Context;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self)?)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+    }
     /// First group (in config order) with a matching pattern.
     pub fn group_of(&self, m: &Marker) -> Option<usize> {
         self.groups
