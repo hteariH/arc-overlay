@@ -5,11 +5,12 @@
 use crate::{
     catalog::{EntryId, Legend},
     config::Hotkeys,
+    hotkeys::Action,
     selection::Selection,
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use tray_icon::{
-    Icon, TrayIcon, TrayIconBuilder,
+    Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu},
 };
 
@@ -22,6 +23,16 @@ pub enum TrayAction {
     SetAll(String, bool),
     OpenDataFolder,
     Exit,
+}
+
+impl From<Action> for TrayAction {
+    fn from(a: Action) -> TrayAction {
+        match a {
+            Action::ToggleOverlay => TrayAction::ToggleOverlay,
+            Action::ToggleDebug => TrayAction::ToggleDebug,
+            Action::ToggleCategory(c) => TrayAction::ToggleCategory(c),
+        }
+    }
 }
 
 /// Menu item id for an action. `SetEntry`'s on/off state is not part of the id.
@@ -119,7 +130,7 @@ fn label(text: &str, hotkey: Option<&String>) -> String {
 }
 
 pub struct Tray {
-    _icon: TrayIcon,
+    icon: TrayIcon,
     checks: Vec<(String, CheckMenuItem)>,
 }
 
@@ -190,16 +201,16 @@ impl Tray {
             None,
         ))?;
 
+        // Nobody reads tray mouse events; drop them instead of letting the global channel grow.
+        TrayIconEvent::set_event_handler(Some(|_| {}));
+
         let (rgba, w, h) = tray_icon_rgba();
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("arc-overlay")
             .with_icon(Icon::from_rgba(rgba, w, h)?)
             .build()?;
-        Ok(Tray {
-            _icon: icon,
-            checks,
-        })
+        Ok(Tray { icon, checks })
     }
 
     /// Pending menu clicks as actions.
@@ -236,7 +247,7 @@ impl Tray {
     }
 
     pub fn set_tooltip(&self, text: &str) {
-        if let Err(e) = self._icon.set_tooltip(Some(text)) {
+        if let Err(e) = self.icon.set_tooltip(Some(text)) {
             log::warn!("tray tooltip: {e}");
         }
     }

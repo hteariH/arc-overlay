@@ -102,7 +102,16 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Atomic save: write `<path>.tmp`, then rename over `path`.
+    /// Marker size at 2160 px height, clamped so a typo cannot produce an absurd sprite.
+    pub fn marker_size(&self) -> f32 {
+        if self.marker_size_px.is_finite() {
+            self.marker_size_px.clamp(4.0, 256.0)
+        } else {
+            30.0
+        }
+    }
+
+    /// Atomic save: write `config.toml.tmp`, then rename over `path`.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         use anyhow::Context;
         let tmp = path.with_extension("toml.tmp");
@@ -128,6 +137,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn marker_size_is_clamped() {
+        let at = |v: f32| Config {
+            marker_size_px: v,
+            ..Config::default()
+        };
+        assert_eq!(at(30.0).marker_size(), 30.0);
+        assert_eq!(at(1e9).marker_size(), 256.0);
+        assert_eq!(at(0.0).marker_size(), 4.0);
+        assert_eq!(at(f32::NAN).marker_size(), 30.0);
+    }
     #[test]
     fn toml_roundtrip_and_load_or_create() {
         let dir = std::env::temp_dir().join(format!("arcov-cfg-{}", std::process::id()));

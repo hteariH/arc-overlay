@@ -5,7 +5,7 @@ use crate::{
     detector::{Detection, Detector},
     fetch::{MapMeta, map_dir},
     geom::{CoordMap, Rect},
-    hotkeys::{Action, Hotkeys},
+    hotkeys::Hotkeys,
     maps, markers,
     overlay::Overlay,
     project::{self, MapView, PreparedMap},
@@ -152,7 +152,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let sprites = Sprites::build(
         &legend,
         &data.join("icons"),
-        cfg.marker_size_px * h as f32 / 2160.0,
+        cfg.marker_size() * h as f32 / 2160.0,
     );
     let mut sel = Selection::new(&cfg.show, &legend);
     let mut debug = false;
@@ -177,11 +177,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         let actions = hotkeys
             .poll()
             .into_iter()
-            .map(|a| match a {
-                Action::ToggleOverlay => TrayAction::ToggleOverlay,
-                Action::ToggleDebug => TrayAction::ToggleDebug,
-                Action::ToggleCategory(c) => TrayAction::ToggleCategory(c),
-            })
+            .map(TrayAction::from)
             .chain(tray.as_ref().map(Tray::poll).unwrap_or_default());
         let mut exit = false;
         for a in actions {

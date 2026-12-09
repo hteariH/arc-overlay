@@ -20,8 +20,13 @@ fn main() -> anyhow::Result<()> {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("data"));
+    let icons_only = args.iter().any(|a| a == "--icons");
+    anyhow::ensure!(
+        !(icons_only && args.iter().any(|a| a == "--map" || a == "--all")),
+        "--icons cannot be combined with --map/--all (--map and --all already fetch icons)"
+    );
     let src = fetch::HttpTileSource::new();
-    if !args.iter().any(|a| a == "--icons") {
+    if !icons_only {
         let ids: Vec<&str> = if args.iter().any(|a| a == "--all") {
             maps::MAPS.iter().map(|m| m.id).collect()
         } else {

@@ -167,6 +167,16 @@ pub struct IconStats {
     pub failed: usize,
 }
 
+/// Only plain relative paths: no `..`, root or drive prefix.
+fn safe_icon_path(p: &str) -> bool {
+    use std::path::Component;
+    !p.is_empty()
+        && Path::new(p)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        && !p.contains('\\')
+}
+
 /// Downloads each catalogue icon into `root/icons/<path>`. Individual failures are logged and
 /// counted, never fatal; existing files are kept unless `force` is set.
 pub fn fetch_icons(paths: &[String], src: &dyn TileSource, root: &Path, force: bool) -> IconStats {
@@ -176,6 +186,11 @@ pub fn fetch_icons(paths: &[String], src: &dyn TileSource, root: &Path, force: b
         failed: 0,
     };
     for p in paths {
+        if !safe_icon_path(p) {
+            log::warn!("icon {p}: unsafe path, skipped");
+            stats.failed += 1;
+            continue;
+        }
         let dst = root.join("icons").join(p);
         if !force && dst.exists() {
             stats.skipped += 1;
@@ -276,6 +291,31 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
         assert_eq!(meta.tile_px, 4.0);
         assert!(dir.join("markers.json").exists());
+    }
+
+    #[test]
+    fn rejects_unsafe_icon_paths() {
+        assert!(safe_icon_path("map-icons/a.png"));
+        for bad in [
+            "",
+            "../x.png",
+            "a/../../x.png",
+            "/abs.png",
+            "C:/x.png",
+            "a\\b.png",
+        ] {
+            assert!(!safe_icon_path(bad), "{bad}");
+        }
+        let root = std::env::temp_dir().join(format!("arcov-unsafe-{}", std::process::id()));
+        struct Never;
+        impl TileSource for Never {
+            fn tile(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+                panic!("must not download");
+            }
+        }
+        let s = fetch_icons(&["../evil.png".to_string()], &Never, &root, false);
+        assert_eq!((s.downloaded, s.failed), (0, 1));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

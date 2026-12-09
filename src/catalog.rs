@@ -174,6 +174,9 @@ impl Legend {
         let mut unknown_cats: HashSet<String> = HashSet::new();
         for m in markers {
             if cat.category_style.contains_key(&m.category) {
+                if m.subcategory.trim().is_empty() {
+                    continue;
+                }
                 present.insert((m.category.clone(), m.subcategory.trim().to_string()));
             } else if unknown_cats.insert(m.category.clone()) {
                 log::warn!("ignoring markers of unknown category {:?}", m.category);
@@ -280,6 +283,12 @@ mod tests {
             c.icon_paths()
                 .contains(&"map-icons/quest_icon_mf.png".to_string())
         );
+    }
+
+    #[test]
+    fn blank_subcategories_get_no_entry() {
+        let l = Legend::build(&Catalog::embedded(), [mk("containers", " ")].iter());
+        assert!(l.entries.is_empty());
     }
 
     #[test]

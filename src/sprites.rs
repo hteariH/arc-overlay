@@ -26,11 +26,19 @@ impl Sprites {
             .entries
             .iter()
             .map(|e| {
-                let icon = e
-                    .icon
-                    .as_ref()
-                    .and_then(|p| image::open(icons_dir.join(p)).ok())
-                    .map(|i| i.to_rgba8());
+                let icon = e.icon.as_ref().and_then(|p| {
+                    let path = icons_dir.join(p);
+                    if !path.exists() {
+                        return None;
+                    }
+                    match image::open(&path) {
+                        Ok(i) => Some(i.to_rgba8()),
+                        Err(err) => {
+                            log::warn!("cannot decode icon {}: {err}", path.display());
+                            None
+                        }
+                    }
+                });
                 if icon.is_none() {
                     missing += 1;
                 }

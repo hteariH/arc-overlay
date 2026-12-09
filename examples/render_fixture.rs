@@ -38,7 +38,7 @@ fn main() -> anyhow::Result<()> {
     let sprites = Sprites::build(
         &legend,
         &std::path::Path::new("data").join("icons"),
-        cfg.marker_size_px * h as f32 / 2160.0,
+        cfg.marker_size() * h as f32 / 2160.0,
     );
     let pts = project::visible(&pm, &view, &regions, &sel);
     let mut pix = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
