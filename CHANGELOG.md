@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Tray icon with a MetaForge-style menu: per-category submenus with per-subcategory filters
+  (All / None), overlay and debug toggles, open data folder, exit.
+- Markers are drawn with MetaForge icons; `arc-overlay-data fetch --icons` downloads them.
+- Category hotkeys `Ctrl+F6`-`Ctrl+F11`.
+- The selection is saved in `config.toml`.
+
 ## 0.1.0 — unreleased
 
 First version.

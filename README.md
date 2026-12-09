@@ -27,27 +27,30 @@ from screenshots and streams.
    and `--map` include them; `fetch --icons` refreshes only the icons). Syntax:
    `arc-overlay-data fetch (--map <id> | --all | --icons) [--force] [--out <dir>]`.
 3. Run the game in **borderless windowed** mode on the **primary monitor**, then start `arc-overlay.exe`.
-   Startup takes about 10 seconds (map data is loaded and indexed) with nothing visible; there is no
-   tray icon, so press `Ctrl+F12` once it has started to confirm it is running (debug text appears).
+   Startup takes about 10 seconds (map data is loaded and indexed); then an orange pin icon appears in
+   the system tray (check the hidden-icons arrow) - that is how you know it is running.
 4. Open the in-game map (`M`).
 
-## Hotkeys
+## Tray menu and hotkeys
 
-Edit `config.toml` (created next to the exe on first run) to change them.
+Right-click the tray icon for a MetaForge-style menu: **Overlay** on/off; one submenu per category
+(Containers, Locations, Quests, ARC, Nature, Events) with a **Show <category>** master switch, **All** /
+**None**, and a check mark per subcategory; **Debug info**; **Open data folder**; **Exit**. Your
+choices are saved in `config.toml` and restored on the next start. Hotkeys (change them in
+`config.toml`) are shown next to the menu entries:
 
-| Key | Action | Default |
-|---|---|---|
-| `Ctrl+F5` | overlay on/off | on |
-| `Ctrl+F6` | Loot | on |
-| `Ctrl+F7` | Locked | on |
-| `Ctrl+F8` | Quests | on |
-| `Ctrl+F9` | Locations | on |
-| `Ctrl+F10` | ARC | off |
-| `Ctrl+F11` | Nature | off |
-| — | Events | off |
-| `Ctrl+F12` | debug line | off |
+| Key | Action |
+|---|---|
+| `Ctrl+F5` | overlay on/off |
+| `Ctrl+F6` | Containers on/off |
+| `Ctrl+F7` | Locations on/off |
+| `Ctrl+F8` | Quests on/off |
+| `Ctrl+F9` | ARC on/off |
+| `Ctrl+F10` | Nature on/off |
+| `Ctrl+F11` | Events on/off |
+| `Ctrl+F12` | debug line |
 
-Exit via Task Manager → `arc-overlay` (or `taskkill /im arc-overlay.exe`).
+Exit via tray menu -> Exit.
 
 ## Files
 

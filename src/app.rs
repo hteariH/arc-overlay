@@ -13,6 +13,7 @@ use crate::{
     selection::Selection,
     sprites::Sprites,
     text::Text,
+    tray::{Tray, TrayAction},
 };
 use anyhow::Context;
 use std::{
@@ -161,21 +162,52 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut next = Instant::now();
     let mut last_ms = 0u128;
     let mut unknown_streak = 0u32;
+    // Created on this thread: `overlay.pump()` dispatches the tray window's messages.
+    let tray = match Tray::new(&legend, &sel, debug, &cfg.hotkeys) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            log::warn!("tray unavailable: {e:#} (hotkeys still work)");
+            None
+        }
+    };
+    let mut tip_map: Option<&'static str> = None;
     log::info!("running: {}x{}, maps {:?}", w, h, detector.loaded_maps());
 
     while overlay.pump() {
-        for a in hotkeys.poll() {
+        let actions = hotkeys
+            .poll()
+            .into_iter()
+            .map(|a| match a {
+                Action::ToggleOverlay => TrayAction::ToggleOverlay,
+                Action::ToggleDebug => TrayAction::ToggleDebug,
+                Action::ToggleCategory(c) => TrayAction::ToggleCategory(c),
+            })
+            .chain(tray.as_ref().map(Tray::poll).unwrap_or_default());
+        let mut exit = false;
+        for a in actions {
             let mut changed = true;
             match a {
-                Action::ToggleOverlay => {
+                TrayAction::ToggleOverlay => {
                     sel.set_overlay(!sel.overlay());
                     next = Instant::now(); // re-detect right away instead of showing a stale view
                 }
-                Action::ToggleDebug => {
+                TrayAction::ToggleDebug => {
                     debug = !debug;
                     changed = false;
                 }
-                Action::ToggleCategory(c) => sel.toggle_category(&c),
+                TrayAction::ToggleCategory(c) => sel.toggle_category(&c),
+                TrayAction::SetEntry(i, on) => sel.set_entry(i, on),
+                TrayAction::SetAll(c, on) => sel.set_all(&c, on),
+                TrayAction::OpenDataFolder => {
+                    changed = false;
+                    if let Err(e) = std::process::Command::new("explorer").arg(&data).spawn() {
+                        log::warn!("cannot open {}: {e}", data.display());
+                    }
+                }
+                TrayAction::Exit => {
+                    changed = false;
+                    exit = true;
+                }
             }
             if changed {
                 cfg.show = sel.to_show();
@@ -183,7 +215,13 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                     log::warn!("cannot save {}: {e:#}", cfg_path.display());
                 }
             }
+            if let Some(t) = &tray {
+                t.sync(&sel, debug);
+            }
             dirty = true;
+        }
+        if exit {
+            break;
         }
         let now = Instant::now();
         let closed = capturer.as_ref().is_none_or(Capturer::is_closed);
@@ -275,6 +313,16 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             };
             next = Instant::now() + Duration::from_millis(interval);
         }
+        let shown_map = view.as_ref().map(|v| v.map_id);
+        if shown_map != tip_map {
+            tip_map = shown_map;
+            if let Some(t) = &tray {
+                t.set_tooltip(&match shown_map {
+                    Some(id) => format!("arc-overlay \u{2014} {id}"),
+                    None => "arc-overlay \u{2014} map closed".to_string(),
+                });
+            }
+        }
         if dirty {
             let points = match (shown, &view) {
                 (true, Some(v)) => prepared
@@ -306,6 +354,10 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             dirty = false;
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+    cfg.show = sel.to_show();
+    if let Err(e) = cfg.save(&cfg_path) {
+        log::warn!("cannot save {}: {e:#}", cfg_path.display());
     }
     Ok(())
 }

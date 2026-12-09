@@ -17,3 +17,4 @@ pub mod render;
 pub mod selection;
 pub mod sprites;
 pub mod text;
+pub mod tray;
