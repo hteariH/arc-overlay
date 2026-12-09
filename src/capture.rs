@@ -84,9 +84,6 @@ impl GraphicsCaptureApiHandler for Handler {
 pub struct Capturer {
     shared: Arc<Shared>,
     rx: mpsc::Receiver<GrayImage>,
-    /// No grab yet: the session starts armed so its guaranteed first frame is kept, and the
-    /// first grab must not drain it.
-    fresh: AtomicBool,
     control: Option<CaptureControl<Handler, Box<dyn std::error::Error + Send + Sync>>>,
 }
 
@@ -111,7 +108,7 @@ impl Capturer {
         );
         let control = Handler::start_free_threaded(settings)
             .map_err(|e| anyhow::anyhow!("capture start: {e}"))?;
-        Ok(Capturer { shared, rx, fresh: AtomicBool::new(true), control: Some(control) })
+        Ok(Capturer { shared, rx, control: Some(control) })
     }
 
     /// Request the next frame. WGC only delivers frames when the screen changes; on a static
@@ -119,9 +116,9 @@ impl Capturer {
     /// Returns None immediately once the capture session has closed (see `is_closed`).
     pub fn grab(&self, timeout: Duration) -> Option<GrayImage> {
         if self.is_closed() { return None; }
-        if !self.fresh.swap(false, Ordering::AcqRel) {
-            while self.rx.try_recv().is_ok() {}
-        }
+        // No draining: every frame in the channel was requested (the session starts armed so
+        // its first frame is kept; a frame that finished converting after a previous timeout is
+        // still the newest one, since any later frame would have set `missed`).
         self.shared.want.store(true, Ordering::Release);
         let got = self.rx.recv_timeout(timeout).ok();
         // Always disarm: on timeout, and also when the frame we got was one already in flight
