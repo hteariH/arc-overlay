@@ -10,6 +10,8 @@ pub struct Selection {
     categories: BTreeMap<String, bool>,
     /// (category, key, on) per legend entry, indexed by EntryId.
     entries: Vec<(String, String, bool)>,
+    /// `[show.subcategories]` as loaded, so choices for entries not present this run survive a save.
+    loaded: BTreeMap<String, Vec<String>>,
 }
 
 impl Selection {
@@ -38,6 +40,7 @@ impl Selection {
             overlay: show.overlay,
             categories,
             entries,
+            loaded: show.subcategories.clone(),
         }
     }
 
@@ -82,19 +85,32 @@ impl Selection {
                 .is_some_and(|e| e.2 && self.category_on(&e.0))
     }
 
-    /// Serialisable state. A category whose present entries are all on is stored as ["*"] so
-    /// subcategories that appear later (new quests) are shown too. A category with no present
-    /// entries is stored as an empty list, so entries added to it later start off.
+    /// Serialisable state. A category whose present entries are all on (and whose loaded list
+    /// named no absent keys) is stored as ["*"] so subcategories that appear later (new quests)
+    /// are shown too. Keys loaded from the config that are not present this run are kept, and a
+    /// category with no present entries is written back untouched (or left absent) so defaults
+    /// and earlier choices still apply once its data is loaded.
     pub fn to_show(&self) -> Show {
-        let mut subcategories = BTreeMap::new();
+        let mut subcategories = self.loaded.clone();
         for c in MENU_ORDER {
             let of: Vec<&(String, String, bool)> =
                 self.entries.iter().filter(|e| e.0 == c).collect();
-            let list = if !of.is_empty() && of.iter().all(|e| e.2) {
+            if of.is_empty() {
+                continue;
+            }
+            let mut extras: Vec<String> = Vec::new();
+            for k in self.loaded.get(c).into_iter().flatten() {
+                let k = k.trim();
+                if k != "*" && !of.iter().any(|e| e.1 == k) && !extras.iter().any(|x| x == k) {
+                    extras.push(k.to_string());
+                }
+            }
+            let mut list: Vec<String> = if of.iter().all(|e| e.2) {
                 vec!["*".to_string()]
             } else {
                 of.iter().filter(|e| e.2).map(|e| e.1.clone()).collect()
             };
+            list.extend(extras);
             subcategories.insert(c.to_string(), list);
         }
         Show {
@@ -189,6 +205,41 @@ mod tests {
         for i in 0..l.entries.len() {
             assert_eq!(s.is_shown(i), s2.is_shown(i));
         }
+    }
+
+    #[test]
+    fn save_keeps_choices_for_entries_and_categories_not_loaded() {
+        let l = legend();
+        let mut show = Show::default();
+        show.subcategories.insert(
+            "containers".into(),
+            vec!["weapon_case".into(), "not_in_data".into()],
+        );
+        show.subcategories
+            .insert("events".into(), vec!["night_raid".into()]);
+        let mut s = Selection::new(&show, &l);
+        s.set_entry(id(&l, "containers", "hurricane_cache"), true);
+        let out = s.to_show();
+        let c = &out.subcategories["containers"];
+        assert!(c.contains(&"not_in_data".to_string()), "{c:?}");
+        assert!(
+            c.contains(&"*".to_string()),
+            "all present entries on: {c:?}"
+        );
+        s.set_entry(id(&l, "containers", "weapon_case"), false);
+        let c2 = &s.to_show().subcategories["containers"];
+        assert!(
+            c2.contains(&"hurricane_cache".to_string()) && !c2.contains(&"weapon_case".to_string())
+        );
+        assert!(c2.contains(&"not_in_data".to_string()));
+        assert_eq!(out.subcategories["events"], vec!["night_raid".to_string()]);
+        assert!(
+            !out.subcategories.contains_key("nature"),
+            "category with no entries and no saved list stays absent"
+        );
+        // and it round-trips: absent keys still there after another save
+        let again = Selection::new(&out, &l).to_show();
+        assert!(again.subcategories["containers"].contains(&"not_in_data".to_string()));
     }
 
     #[test]
