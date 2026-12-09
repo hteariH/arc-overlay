@@ -5,11 +5,11 @@ use std::path::Path;
 /// Release builds have no console, so fatal errors are also shown in a message box.
 fn show_error(text: &str) {
     use windows::{
-        Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+        Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW},
         core::{HSTRING, w},
     };
     unsafe {
-        MessageBoxW(None, &HSTRING::from(text), w!("arc-overlay"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(text), w!("arc-overlay"), MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
     }
 }
 
