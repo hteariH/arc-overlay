@@ -15,4 +15,5 @@ pub mod overlay;
 pub mod project;
 pub mod render;
 pub mod selection;
+pub mod sprites;
 pub mod text;
