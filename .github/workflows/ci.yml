@@ -40,7 +40,7 @@ jobs:
       # keep it in the Actions cache so CI doesn't hit MetaForge on every run.
       - name: Restore Dam map data
         id: dam-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/maps/dam
           key: dam-data-${{ hashFiles('src/maps.rs', 'src/fetch.rs') }}
