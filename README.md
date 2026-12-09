@@ -23,7 +23,9 @@ from screenshots and streams.
    cd <extracted folder>
    .\arc-overlay-data.exe fetch --all
    ```
-   This creates `data\` next to the exe. Syntax: `arc-overlay-data fetch (--map <id> | --all) [--force] [--out <dir>]`.
+   This creates `data\` next to the exe; marker icons are downloaded into `data\icons\` too (`--all`
+   and `--map` include them; `fetch --icons` refreshes only the icons). Syntax:
+   `arc-overlay-data fetch (--map <id> | --all | --icons) [--force] [--out <dir>]`.
 3. Run the game in **borderless windowed** mode on the **primary monitor**, then start `arc-overlay.exe`.
    Startup takes about 10 seconds (map data is loaded and indexed) with nothing visible; there is no
    tray icon, so press `Ctrl+F12` once it has started to confirm it is running (debug text appears).
