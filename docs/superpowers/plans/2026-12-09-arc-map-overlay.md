@@ -947,9 +947,9 @@ git commit -m "feat: FAST+BRIEF feature extraction with deterministic test pairs
 
 ```bash
 mkdir -p tests/fixtures
-cp "C:/Users/aberk/.t3/userdata/attachments/0df6b82c-c040-455f-ac95-5abb48d98432-27fdcf14-8f0f-420b-9472-b9dad09580a5.png" tests/fixtures/dam_far.png
-cp "C:/Users/aberk/.t3/userdata/attachments/0df6b82c-c040-455f-ac95-5abb48d98432-f9b9b66f-8a2a-4458-843c-4c886f961730.png" tests/fixtures/dam_mid.png
-cp "C:/Users/aberk/.t3/userdata/attachments/0df6b82c-c040-455f-ac95-5abb48d98432-a15ea048-7120-4e7d-b612-1eedecbd507d.png" tests/fixtures/dam_near.png
+cp <user screenshot>.png tests/fixtures/dam_far.png
+cp <user screenshot>.png tests/fixtures/dam_mid.png
+cp <user screenshot>.png tests/fixtures/dam_near.png
 ```
 
 - [ ] **Step 2: Write failing integration test `tests/detect_dam.rs`**

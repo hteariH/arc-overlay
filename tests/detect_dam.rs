@@ -7,6 +7,22 @@ use arc_overlay::{
 };
 use std::sync::OnceLock;
 
+/// The Dam reference image is MetaForge data and is not committed. Without it these tests
+/// skip, unless ARC_OVERLAY_REQUIRE_DATA is set (CI), where a missing download must fail.
+fn skip_without_data() -> bool {
+    if std::path::Path::new("data/maps/dam/reference.png").exists() {
+        return false;
+    }
+    assert!(
+        std::env::var_os("ARC_OVERLAY_REQUIRE_DATA").is_none(),
+        "data/maps/dam missing but ARC_OVERLAY_REQUIRE_DATA is set"
+    );
+    eprintln!(
+        "skipping: run `cargo run --release --bin arc-overlay-data -- fetch --map dam` first"
+    );
+    true
+}
+
 fn reference() -> &'static RefPyramid {
     static P: OnceLock<RefPyramid> = OnceLock::new();
     P.get_or_init(|| {
@@ -53,6 +69,9 @@ fn check(fixture: &str, s: f64, tx: f64, ty: f64) {
 /// that a plain bilinear 2× shrink would alias): the fit must match ground truth × 1.92.
 #[test]
 fn finds_mid_on_sharp_4k_screen() {
+    if skip_without_data() {
+        return;
+    }
     let small = image::open("tests/fixtures/dam_mid.png")
         .unwrap()
         .to_luma8();
@@ -84,19 +103,31 @@ fn finds_mid_on_sharp_4k_screen() {
 
 #[test]
 fn finds_far() {
+    if skip_without_data() {
+        return;
+    }
     check("dam_far.png", 0.313, 426.7, 165.4);
 }
 #[test]
 fn finds_mid() {
+    if skip_without_data() {
+        return;
+    }
     check("dam_mid.png", 0.939, -363.4, -411.3);
 }
 #[test]
 fn finds_near() {
+    if skip_without_data() {
+        return;
+    }
     check("dam_near.png", 0.938, -884.7, 104.2);
 }
 
 #[test]
 fn hatch_marker_lands_on_hatch_icon() {
+    if skip_without_data() {
+        return;
+    }
     let (t, _) = locate("dam_mid.png").unwrap();
     let cm = arc_overlay::maps::by_id("dam").unwrap().coord_map(512.0);
     let p = t.apply(cm.to_ref(3095.0, 1736.0));
@@ -108,6 +139,9 @@ fn hatch_marker_lands_on_hatch_icon() {
 
 #[test]
 fn random_noise_is_not_the_map() {
+    if skip_without_data() {
+        return;
+    }
     let noise = image::GrayImage::from_fn(1000, 870, |x, y| {
         image::Luma([((x * 7919 + y * 104729) % 251) as u8])
     });
@@ -136,6 +170,9 @@ fn regions_for(img: &image::GrayImage) -> arc_overlay::config::Regions {
 
 #[test]
 fn detector_finds_dam_and_tracks_fast() {
+    if skip_without_data() {
+        return;
+    }
     let mut d = detector();
     let img = image::open("tests/fixtures/dam_mid.png")
         .unwrap()
@@ -162,6 +199,9 @@ fn detector_finds_dam_and_tracks_fast() {
 
 #[test]
 fn detector_reports_closed_on_black_screen() {
+    if skip_without_data() {
+        return;
+    }
     let mut d = detector();
     let img = image::GrayImage::new(2000, 1125);
     assert!(matches!(
@@ -172,6 +212,9 @@ fn detector_reports_closed_on_black_screen() {
 
 #[test]
 fn detector_fallback_recovers_on_zoom_jump() {
+    if skip_without_data() {
+        return;
+    }
     let mut d = detector();
     let mid = image::open("tests/fixtures/dam_mid.png")
         .unwrap()
@@ -202,6 +245,9 @@ fn detector_fallback_recovers_on_zoom_jump() {
 #[test]
 #[ignore]
 fn bench_detect_breakdown() {
+    if skip_without_data() {
+        return;
+    }
     use arc_overlay::mapopen::is_map_open;
     use std::time::Instant;
 
