@@ -1,5 +1,6 @@
 pub mod app;
 pub mod capture;
+pub mod catalog;
 pub mod config;
 pub mod detector;
 pub mod features;
