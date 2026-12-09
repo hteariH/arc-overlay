@@ -29,6 +29,9 @@ pub fn bgra_to_gray(buf: &[u8], w: u32, h: u32) -> GrayImage {
 struct Shared {
     want: AtomicBool,
     closed: AtomicBool,
+    /// A frame arrived while nobody asked for one, so the screen changed after the last frame
+    /// we delivered. Cleared when a frame is delivered.
+    missed: AtomicBool,
     tx: Mutex<mpsc::SyncSender<GrayImage>>,
 }
 
@@ -51,8 +54,10 @@ impl GraphicsCaptureApiHandler for Handler {
         _c: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
         if !self.shared.want.swap(false, Ordering::AcqRel) {
+            self.shared.missed.store(true, Ordering::Release);
             return Ok(());
         }
+        self.shared.missed.store(false, Ordering::Release);
         // windows-capture stops the session without calling on_closed when this returns Err,
         // so mark it closed here too.
         let fb = match frame.buffer() {
@@ -79,13 +84,21 @@ impl GraphicsCaptureApiHandler for Handler {
 pub struct Capturer {
     shared: Arc<Shared>,
     rx: mpsc::Receiver<GrayImage>,
+    /// No grab yet: the session starts armed so its guaranteed first frame is kept, and the
+    /// first grab must not drain it.
+    fresh: AtomicBool,
     control: Option<CaptureControl<Handler, Box<dyn std::error::Error + Send + Sync>>>,
 }
 
 impl Capturer {
     pub fn start_primary() -> anyhow::Result<Capturer> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let shared = Arc::new(Shared { want: AtomicBool::new(false), closed: AtomicBool::new(false), tx: Mutex::new(tx) });
+        let shared = Arc::new(Shared {
+            want: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
+            missed: AtomicBool::new(false),
+            tx: Mutex::new(tx),
+        });
         let settings = Settings::new(
             Monitor::primary()?,
             CursorCaptureSettings::WithoutCursor,
@@ -98,7 +111,7 @@ impl Capturer {
         );
         let control = Handler::start_free_threaded(settings)
             .map_err(|e| anyhow::anyhow!("capture start: {e}"))?;
-        Ok(Capturer { shared, rx, control: Some(control) })
+        Ok(Capturer { shared, rx, fresh: AtomicBool::new(true), control: Some(control) })
     }
 
     /// Request the next frame. WGC only delivers frames when the screen changes; on a static
@@ -106,7 +119,9 @@ impl Capturer {
     /// Returns None immediately once the capture session has closed (see `is_closed`).
     pub fn grab(&self, timeout: Duration) -> Option<GrayImage> {
         if self.is_closed() { return None; }
-        while self.rx.try_recv().is_ok() {}
+        if !self.fresh.swap(false, Ordering::AcqRel) {
+            while self.rx.try_recv().is_ok() {}
+        }
         self.shared.want.store(true, Ordering::Release);
         let got = self.rx.recv_timeout(timeout).ok();
         // Always disarm: on timeout, and also when the frame we got was one already in flight
@@ -114,6 +129,11 @@ impl Capturer {
         self.shared.want.store(false, Ordering::Release);
         got
     }
+
+    /// True when the screen changed after the last delivered frame but no frame is coming
+    /// (WGC sends nothing more on a static screen). The caller should restart the capturer:
+    /// a new session always delivers its first frame.
+    pub fn is_stale(&self) -> bool { self.shared.missed.load(Ordering::Acquire) }
 
     /// True after Windows ended the capture session; the caller should restart the capturer.
     pub fn is_closed(&self) -> bool { self.shared.closed.load(Ordering::Acquire) }

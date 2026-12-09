@@ -78,7 +78,10 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     while overlay.pump() {
         for a in hotkeys.poll() {
             match a {
-                Action::ToggleOverlay => shown = !shown,
+                Action::ToggleOverlay => {
+                    shown = !shown;
+                    next = Instant::now(); // re-detect right away instead of showing a stale view
+                }
                 Action::ToggleDebug => debug = !debug,
                 Action::ToggleGroup(i) => {
                     if let Some(e) = enabled.get_mut(i) {
@@ -103,10 +106,29 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 Err(e) => log::warn!("capture restart failed: {e:#}"),
             }
         }
+        if capturer.is_none() && (view.is_some() || hint.is_some()) {
+            // No capture: we can't tell whether the map is still open, so draw nothing.
+            view = None;
+            hint = None;
+            dirty = true;
+        }
         if shown && Instant::now() >= next {
             let open_before = view.is_some() || hint.is_some();
-            if let Some(screen) = capturer.as_ref().and_then(|c| c.grab(Duration::from_millis(100)))
-            {
+            let mut grabbed = capturer.as_ref().and_then(|c| c.grab(Duration::from_millis(100)));
+            if grabbed.is_none() && capturer.as_ref().is_some_and(Capturer::is_stale) {
+                // The screen changed while we weren't looking and is static now, so WGC won't
+                // send that frame again. A new session delivers the current screen at once.
+                log::debug!("capture stale on a static screen, restarting session");
+                capturer = None;
+                match Capturer::start_primary() {
+                    Ok(c) => {
+                        grabbed = c.grab(Duration::from_millis(500));
+                        capturer = Some(c);
+                    }
+                    Err(e) => log::warn!("capture restart failed: {e:#}"),
+                }
+            }
+            if let Some(screen) = grabbed {
                 let t = Instant::now();
                 let (v, hnt) = match detector.detect(&screen, &regions) {
                     Detection::Found(v) => (Some(v), None),
@@ -116,7 +138,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                     Detection::Closed => (None, None),
                 };
                 last_ms = t.elapsed().as_millis();
-                if v != view || hnt != hint {
+                if v != view || hnt != hint || debug {
                     dirty = true;
                 }
                 view = v;

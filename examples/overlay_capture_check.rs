@@ -45,6 +45,19 @@ fn main() -> anyhow::Result<()> {
     ov.present(&pm);
     std::thread::sleep(Duration::from_millis(300));
     let included = red_fraction(&grab(&ov)?);
+    // Staleness: a frame that arrives between grabs is dropped; on a static screen the
+    // capturer must report it as stale so the app restarts the session.
+    let cap = Capturer::start_primary()?;
+    let first = cap.grab(Duration::from_millis(1000)); // fresh session keeps its first frame
+    anyhow::ensure!(first.is_some(), "fresh capturer did not deliver its first frame");
+    ov.set_capture_excluded(false)?;
+    ov.present(&tiny_skia::Pixmap::new(w, h).unwrap()); // the visible red square disappears
+    std::thread::sleep(Duration::from_millis(400));
+    ov.pump();
+    match cap.grab(Duration::from_millis(300)) {
+        None => anyhow::ensure!(cap.is_stale(), "missed frame not reported as stale"),
+        Some(_) => println!("stale check skipped: screen is not static"),
+    }
     ov.set_capture_excluded(true)?;
 
     println!("red fraction: excluded={excluded:.3} included(control)={included:.3}");
