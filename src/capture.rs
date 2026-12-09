@@ -53,7 +53,15 @@ impl GraphicsCaptureApiHandler for Handler {
         if !self.shared.want.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
-        let fb = frame.buffer()?;
+        // windows-capture stops the session without calling on_closed when this returns Err,
+        // so mark it closed here too.
+        let fb = match frame.buffer() {
+            Ok(fb) => fb,
+            Err(e) => {
+                self.shared.closed.store(true, Ordering::Release);
+                return Err(e.into());
+            }
+        };
         let (w, h) = (fb.width(), fb.height());
         let raw = fb.as_nopadding_buffer(&mut self.scratch);
         let gray = bgra_to_gray(raw, w, h);
@@ -101,10 +109,9 @@ impl Capturer {
         while self.rx.try_recv().is_ok() {}
         self.shared.want.store(true, Ordering::Release);
         let got = self.rx.recv_timeout(timeout).ok();
-        if got.is_none() {
-            // Disarm so an idle screen doesn't trigger a wasted 4K conversion later.
-            self.shared.want.store(false, Ordering::Release);
-        }
+        // Always disarm: on timeout, and also when the frame we got was one already in flight
+        // when we armed (then the callback never consumed our request).
+        self.shared.want.store(false, Ordering::Release);
         got
     }
 
