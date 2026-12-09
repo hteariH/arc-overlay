@@ -101,6 +101,7 @@ pub fn build_sprite(style: &Style, icon: Option<&RgbaImage>, category: &str, siz
     // stroke stays visible as the outline and the seam between circle and point is covered.
     let stroke = Stroke {
         width: 2.0 * w,
+        line_join: tiny_skia::LineJoin::Round,
         ..Stroke::default()
     };
     for path in &shapes {
