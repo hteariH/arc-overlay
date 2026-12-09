@@ -56,7 +56,7 @@ box shows the reason and the log path.
 
 ## Build from source
 
-Requires Rust 1.88+ on Windows.
+Requires Rust 1.89+ on Windows.
 
 ```powershell
 cargo build --release
