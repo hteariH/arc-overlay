@@ -2,7 +2,7 @@
 name = "arc-overlay"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.92"
 description = "Draws MetaForge map markers on top of the ARC Raiders in-game map (Windows overlay)"
 license = "MIT"
 repository = "https://github.com/hteariH/arc-overlay"

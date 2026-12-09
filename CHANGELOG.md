@@ -7,6 +7,11 @@
 - Markers are drawn with MetaForge icons; `arc-overlay-data fetch --icons` downloads them.
 - Category hotkeys `Ctrl+F6`-`Ctrl+F11`.
 - The selection is saved in `config.toml`.
+- Changed: minimum supported Rust is now 1.92 (required by `tray-icon` 0.28).
+- Changed: `Ctrl+F7` now toggles Locations (was the Locked highlight); category hotkeys are
+  `Ctrl+F6`-`Ctrl+F11`.
+- Removed: custom `[[group]]` tables (colours, glyphs, patterns, hotkeys) are ignored and
+  dropped from `config.toml` on the first save. The "Locked" highlight (`behindLockedDoor`) is gone.
 
 ## 0.1.0 — unreleased
 
