@@ -1,15 +1,20 @@
 use crate::{
     capture::Capturer,
+    catalog::{Catalog, Legend},
     config::{Config, Regions},
     detector::{Detection, Detector},
     fetch::{MapMeta, map_dir},
-    geom::Rect,
-    hotkeys::{Action, Hotkeys},
+    geom::{CoordMap, Rect},
+    hotkeys::Hotkeys,
+    mapkeys::{self, Burst},
     maps, markers,
     overlay::Overlay,
     project::{self, MapView, PreparedMap},
     render::{self, Frame},
+    selection::Selection,
+    sprites::Sprites,
     text::Text,
+    tray::{Tray, TrayAction},
 };
 use anyhow::Context;
 use std::{
@@ -93,7 +98,7 @@ fn should_attempt_restart(closed: bool, last_restart: Option<Instant>, now: Inst
         && last_restart.is_none_or(|t| now.saturating_duration_since(t) >= CAPTURE_RESTART_COOLDOWN)
 }
 
-fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<PreparedMap> {
+fn load_map(root: &Path, id: &str) -> anyhow::Result<(Vec<markers::Marker>, CoordMap)> {
     let dir = map_dir(root, id);
     let meta_path = dir.join("meta.json");
     let meta_json = std::fs::read_to_string(&meta_path)
@@ -101,15 +106,15 @@ fn load_prepared(root: &Path, id: &str, cfg: &Config) -> anyhow::Result<Prepared
     let meta: MapMeta = serde_json::from_str(&meta_json)
         .with_context(|| format!("parsing {}", meta_path.display()))?;
     let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
-    Ok(PreparedMap::new(
-        &markers::load_markers(&dir.join("markers.json"))?,
+    Ok((
+        markers::load_markers(&dir.join("markers.json"))?,
         def.coord_map(meta.tile_px),
-        cfg,
     ))
 }
 
 pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
-    let cfg = Config::load_or_create(&exe_dir.join("config.toml"))?;
+    let cfg_path = exe_dir.join("config.toml");
+    let mut cfg = Config::load_or_create(&cfg_path)?;
     let data = exe_dir.join("data");
     log::info!(
         "loading map data from {} (takes a few seconds)...",
@@ -117,16 +122,24 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     );
     let t_load = Instant::now();
     let mut detector = Detector::load(&data)?;
-    let mut prepared: HashMap<&'static str, PreparedMap> = HashMap::new();
+    let mut loaded: Vec<(&'static str, Vec<markers::Marker>, CoordMap)> = Vec::new();
     for id in detector.loaded_maps() {
-        match load_prepared(&data, id, &cfg) {
-            Ok(p) => {
-                log::info!("{id}: {} markers", p.markers.len());
-                prepared.insert(id, p);
-            }
+        match load_map(&data, id) {
+            Ok((ms, coord)) => loaded.push((id, ms, coord)),
             Err(e) => log::error!("{id}: markers: {e:#}"),
         }
     }
+    let catalog = Catalog::embedded();
+    let legend = Legend::build(&catalog, loaded.iter().flat_map(|(_, ms, _)| ms.iter()));
+    let prepared: HashMap<&'static str, PreparedMap> = loaded
+        .iter()
+        .map(|(id, ms, coord)| {
+            let p = PreparedMap::new(ms, *coord, &legend);
+            log::info!("{id}: {} markers", p.markers.len());
+            (*id, p)
+        })
+        .collect();
+    log::info!("legend: {} marker types", legend.entries.len());
     log::info!("map data loaded in {:.1?}", t_load.elapsed());
     let mut overlay = Overlay::new()?;
     let (w, h) = overlay.size();
@@ -137,32 +150,95 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut last_stale_restart: Option<Instant> = None;
     let text = Text::load();
     let mut pix = tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow::anyhow!("pixmap {w}x{h}"))?;
-
-    let mut enabled: Vec<bool> = cfg.groups.iter().map(|g| g.on).collect();
-    let (mut shown, mut debug) = (true, false);
+    let sprites = Sprites::build(
+        &legend,
+        &data.join("icons"),
+        cfg.marker_size() * h as f32 / 2160.0,
+    );
+    let mut sel = Selection::new(&cfg.show, &legend);
+    let mut debug = false;
     let mut view: Option<MapView> = None;
     let mut hint: Option<String> = None;
     let mut dirty = true;
     let mut next = Instant::now();
     let mut last_ms = 0u128;
     let mut unknown_streak = 0u32;
+    // Created on this thread: `overlay.pump()` dispatches the tray window's messages.
+    let tray = match Tray::new(&legend, &sel, debug, &cfg.hotkeys) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            log::warn!("tray unavailable: {e:#} (hotkeys still work)");
+            None
+        }
+    };
+    detector.enable_tab_learning(data.join("map_tab_learned.png"));
+    let mut burst = Burst::default();
+    let vks: Vec<u16> = cfg
+        .map_keys
+        .iter()
+        .filter_map(|n| {
+            let vk = mapkeys::parse_key(n);
+            if vk.is_none() {
+                log::warn!("map_keys: unknown key name {n:?}, ignored");
+            }
+            vk
+        })
+        .collect();
+    log::info!("map keys: {:?}", cfg.map_keys);
+    if !vks.is_empty() {
+        match overlay.register_raw_keyboard(&vks) {
+            Ok(()) => log::info!("raw input keyboard registered ({} keys)", vks.len()),
+            Err(e) => log::warn!("raw input unavailable: {e:#} (map key trigger disabled)"),
+        }
+    }
+    let mut tip_map: Option<&'static str> = None;
     log::info!("running: {}x{}, maps {:?}", w, h, detector.loaded_maps());
 
     while overlay.pump() {
-        for a in hotkeys.poll() {
+        let actions = hotkeys
+            .poll()
+            .into_iter()
+            .map(TrayAction::from)
+            .chain(tray.as_ref().map(Tray::poll).unwrap_or_default());
+        let mut exit = false;
+        for a in actions {
+            let mut changed = true;
             match a {
-                Action::ToggleOverlay => {
-                    shown = !shown;
+                TrayAction::ToggleOverlay => {
+                    sel.set_overlay(!sel.overlay());
                     next = Instant::now(); // re-detect right away instead of showing a stale view
                 }
-                Action::ToggleDebug => debug = !debug,
-                Action::ToggleGroup(i) => {
-                    if let Some(e) = enabled.get_mut(i) {
-                        *e = !*e;
+                TrayAction::ToggleDebug => {
+                    debug = !debug;
+                    changed = false;
+                }
+                TrayAction::ToggleCategory(c) => sel.toggle_category(&c),
+                TrayAction::SetEntry(i, on) => sel.set_entry(i, on),
+                TrayAction::SetAll(c, on) => sel.set_all(&c, on),
+                TrayAction::OpenDataFolder => {
+                    changed = false;
+                    if let Err(e) = std::process::Command::new("explorer").arg(&data).spawn() {
+                        log::warn!("cannot open {}: {e}", data.display());
                     }
                 }
+                TrayAction::Exit => {
+                    changed = false;
+                    exit = true;
+                }
+            }
+            if changed {
+                cfg.show = sel.to_show();
+                if let Err(e) = cfg.save(&cfg_path) {
+                    log::warn!("cannot save {}: {e:#}", cfg_path.display());
+                }
+            }
+            if let Some(t) = &tray {
+                t.sync(&sel, debug);
             }
             dirty = true;
+        }
+        if exit {
+            break;
         }
         let now = Instant::now();
         let closed = capturer.as_ref().is_none_or(Capturer::is_closed);
@@ -184,6 +260,14 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             view = None;
             hint = None;
             dirty = true;
+        }
+        let shown = sel.overlay();
+        if overlay.take_key_trigger() && shown {
+            // A press while a map is shown is most likely a close: re-check now, no burst.
+            if view.is_none() {
+                burst.trigger(now);
+            }
+            next = now;
         }
         if shown && Instant::now() >= next {
             let open_before = view.is_some() || hint.is_some();
@@ -216,7 +300,15 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             }
             if let Some(screen) = grabbed {
                 let t = Instant::now();
-                let (v, hnt) = match detector.detect(&screen, &regions) {
+                let (v, hnt) = match detector.detect(
+                    &screen,
+                    &regions,
+                    mapkeys::blind_allowed(
+                        cfg.blind_detect,
+                        burst.active(Instant::now()),
+                        view.is_some(),
+                    ),
+                ) {
                     Detection::Found(v) => {
                         unknown_streak = 0;
                         (Some(v), None)
@@ -244,7 +336,10 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             }
             // Unrecognised map: a full scan of every map; retry at a slower pace than tracking,
             // backing off while it stays unrecognised (e.g. underground layers).
-            let interval = if view.is_some() || (open_before && hint.is_none()) {
+            let interval = if burst.active(Instant::now()) && view.is_none() {
+                cfg.detect_interval_ms_open
+                    .max(mapkeys::BURST_MIN_INTERVAL_MS)
+            } else if view.is_some() || (open_before && hint.is_none()) {
                 cfg.detect_interval_ms_open
             } else if hint.is_some() {
                 unknown_retry_ms(unknown_streak).max(cfg.detect_interval_ms_open)
@@ -253,11 +348,21 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             };
             next = Instant::now() + Duration::from_millis(interval);
         }
+        let shown_map = view.as_ref().map(|v| v.map_id);
+        if shown_map != tip_map {
+            tip_map = shown_map;
+            if let Some(t) = &tray {
+                t.set_tooltip(&match shown_map {
+                    Some(id) => format!("arc-overlay \u{2014} {id}"),
+                    None => "arc-overlay \u{2014} map closed".to_string(),
+                });
+            }
+        }
         if dirty {
             let points = match (shown, &view) {
                 (true, Some(v)) => prepared
                     .get(v.map_id)
-                    .map(|p| project::visible(p, v, &regions, &enabled))
+                    .map(|p| project::visible(p, v, &regions, &sel))
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
@@ -276,14 +381,19 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 points: &points,
                 view: if shown { view.as_ref() } else { None },
                 viewport: regions.viewport,
+                panels: &regions.panels,
                 debug: dbg,
                 hint: if shown { hint.clone() } else { None },
             };
-            render::draw(&mut pix, &cfg, &frame, text.as_ref());
+            render::draw(&mut pix, &sprites, &frame, text.as_ref());
             overlay.present(&pix);
             dirty = false;
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+    cfg.show = sel.to_show();
+    if let Err(e) = cfg.save(&cfg_path) {
+        log::warn!("cannot save {}: {e:#}", cfg_path.display());
     }
     Ok(())
 }

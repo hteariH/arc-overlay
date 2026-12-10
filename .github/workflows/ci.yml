@@ -55,13 +55,13 @@ jobs:
         run: cargo test --release --locked
 
   msrv:
-    name: MSRV (1.89) build
+    name: MSRV (1.92) build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Install Rust 1.89
+      - name: Install Rust 1.92
         run: |
-          rustup toolchain install 1.89 --profile minimal
-          rustup default 1.89
+          rustup toolchain install 1.92 --profile minimal
+          rustup default 1.92
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked --bins

@@ -23,29 +23,34 @@ from screenshots and streams.
    cd <extracted folder>
    .\arc-overlay-data.exe fetch --all
    ```
-   This creates `data\` next to the exe. Syntax: `arc-overlay-data fetch (--map <id> | --all) [--force] [--out <dir>]`.
+   This creates `data\` next to the exe; marker icons are downloaded into `data\icons\` too (`--all`
+   and `--map` include them; `fetch --icons` refreshes only the icons). Syntax:
+   `arc-overlay-data fetch (--map <id> | --all | --icons) [--force] [--out <dir>]`.
 3. Run the game in **borderless windowed** mode on the **primary monitor**, then start `arc-overlay.exe`.
-   Startup takes about 10 seconds (map data is loaded and indexed) with nothing visible; there is no
-   tray icon, so press `Ctrl+F12` once it has started to confirm it is running (debug text appears).
+   Startup takes about 10 seconds (map data is loaded and indexed); then an orange pin icon appears in
+   the system tray (check the hidden-icons arrow) - that is how you know it is running.
 4. Open the in-game map (`M`).
 
-## Hotkeys
+## Tray menu and hotkeys
 
-Edit `config.toml` (created next to the exe on first run) to change them.
+Right-click the tray icon for a MetaForge-style menu: **Overlay** on/off; one submenu per category
+(Containers, Locations, Quests, ARC, Nature, Events) with a **Show <category>** master switch, **All** /
+**None**, and a check mark per subcategory; **Debug info**; **Open data folder**; **Exit**. Your
+choices are saved in `config.toml` and restored on the next start. Hotkeys (change them in
+`config.toml`) are shown next to the menu entries:
 
-| Key | Action | Default |
-|---|---|---|
-| `Ctrl+F5` | overlay on/off | on |
-| `Ctrl+F6` | Loot | on |
-| `Ctrl+F7` | Locked | on |
-| `Ctrl+F8` | Quests | on |
-| `Ctrl+F9` | Locations | on |
-| `Ctrl+F10` | ARC | off |
-| `Ctrl+F11` | Nature | off |
-| — | Events | off |
-| `Ctrl+F12` | debug line | off |
+| Key | Action |
+|---|---|
+| `Ctrl+F5` | overlay on/off |
+| `Ctrl+F6` | Containers on/off |
+| `Ctrl+F7` | Locations on/off |
+| `Ctrl+F8` | Quests on/off |
+| `Ctrl+F9` | ARC on/off |
+| `Ctrl+F10` | Nature on/off |
+| `Ctrl+F11` | Events on/off |
+| `Ctrl+F12` | debug line |
 
-Exit via Task Manager → `arc-overlay` (or `taskkill /im arc-overlay.exe`).
+Exit via tray menu -> Exit.
 
 ## Files
 
@@ -56,7 +61,7 @@ box shows the reason and the log path.
 
 ## Build from source
 
-Requires Rust 1.89+ on Windows.
+Requires Rust 1.92+ on Windows.
 
 ```powershell
 cargo build --release
@@ -69,12 +74,28 @@ Tests: `cargo test --release`. The detection tests need the Dam reference map
 
 ## How it works
 
-The app captures the primary monitor a few times a second. When the highlighted MAP tab is on
+The app captures the primary monitor about twice a second. When the highlighted MAP tab is on
 screen, it matches FAST/BRIEF features of the map area against a multi-scale pyramid of each
 map's reference image (stitched from MetaForge tiles) to find which map is open and its
-pan/zoom. MetaForge marker coordinates are then projected onto the screen and drawn in a
+pan/zoom. Pressing the map key (default `M`, `map_keys` in `config.toml`; read passively via
+Raw Input, never blocked or altered) starts a 2 s burst of fast detection that also works
+without the tab template (other languages, resolutions, HDR); when it finds the map it saves
+what the tab looks like to `data/map_tab_learned.png`, so later the tab check alone is enough.
+`blind_detect = false` turns the tab-independent matching and the learning off.
+MetaForge marker coordinates are then projected onto the screen and drawn in a
 top-most, click-through layered window excluded from capture. Design notes:
 [`docs/superpowers/specs`](docs/superpowers/specs/2026-12-09-arc-map-overlay-design.md).
+
+## Settings
+
+Selected `config.toml` fields (next to the exe):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `blind_detect` | `true` | Allow matching without the MAP tab during a key burst and while a map is shown, and learn the tab look |
+| `map_keys` | `["M"]` | Keys that trigger immediate detection (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Tab`, `Escape`, `Space`); `[]` disables |
+| `detect_interval_ms_closed` | `500` | Milliseconds between (cheap, tab-only) checks while no map is shown |
+| `detect_interval_ms_open` | `50` | Milliseconds between attempts while tracking an open map |
 
 ## Limitations
 

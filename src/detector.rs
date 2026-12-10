@@ -2,14 +2,20 @@ use crate::{
     config::Regions,
     features::{Pairs, extract, test_pairs},
     fetch::map_dir,
-    mapopen::is_map_open,
+    geom::Rect,
+    mapopen::{
+        LearnGate, SelfHeal, is_map_open, load_learned, matches_template, save_learned, tab_inside,
+        tab_patch,
+    },
     maps::MAPS,
-    matcher::{RefPyramid, find_in_levels, to_work},
+    matcher::{MIN_VOTES, RefPyramid, find_in_levels, to_work},
     project::MapView,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const WORK_FEATURES: usize = 1500;
+/// Without the tab confirming "map open", a match must be stronger than the plain threshold.
+const BLIND_MIN_VOTES: usize = 2 * MIN_VOTES;
 
 /// Ordered scan plan: `(map_index, level_indices)`.
 /// When tracking `last = Some((mi, li))`, scans `li-1..li+2` on `mi`, then the remaining levels
@@ -52,6 +58,11 @@ pub struct Detector {
     maps: Vec<(&'static str, RefPyramid)>,
     pairs: Pairs,
     last: Option<(usize, usize)>, // (map index, level)
+    learned: Option<image::GrayImage>,
+    learn_path: Option<PathBuf>,
+    gate: LearnGate,
+    heal: SelfHeal,
+    learned_this_run: bool,
 }
 
 impl Detector {
@@ -60,6 +71,11 @@ impl Detector {
             maps,
             pairs: test_pairs(),
             last: None,
+            learned: None,
+            learn_path: None,
+            gate: LearnGate::default(),
+            heal: SelfHeal::default(),
+            learned_this_run: false,
         }
     }
 
@@ -94,15 +110,89 @@ impl Detector {
             maps,
             pairs,
             last: None,
+            learned: None,
+            learn_path: None,
+            gate: LearnGate::default(),
+            heal: SelfHeal::default(),
+            learned_this_run: false,
         })
+    }
+
+    /// Use `path` for the learned tab template: loads it if present and saves a new one there
+    /// whenever a blind detect finds a map the embedded tab template did not recognise.
+    pub fn enable_tab_learning(&mut self, path: PathBuf) {
+        self.learned = load_learned(&path);
+        if self.learned.is_some() {
+            log::info!("learned map tab template loaded from {}", path.display());
+        }
+        self.learn_path = Some(path);
+    }
+
+    pub fn has_learned_tab(&self) -> bool {
+        self.learned.is_some()
+    }
+
+    /// Called for each blind Found (tab not matched): learns after a stable streak, once per run.
+    fn learn_tab(&mut self, screen: &image::GrayImage, tab_px: &Rect) {
+        let Some(path) = self.learn_path.clone() else {
+            return;
+        };
+        if self.learned_this_run {
+            return;
+        }
+        if !tab_inside(screen, tab_px) {
+            self.gate.reset();
+            return;
+        }
+        let patch = tab_patch(screen, tab_px);
+        if !self.gate.observe(&patch) {
+            return;
+        }
+        match save_learned(&patch, &path) {
+            Ok(()) => log::info!("learned the map tab look, saved {}", path.display()),
+            Err(e) => log::warn!("cannot save {}: {e:#}", path.display()),
+        }
+        self.learned_this_run = true;
+        self.learned = Some(patch);
+    }
+
+    fn drop_poisoned_template(&mut self) {
+        log::warn!(
+            "learned map tab template looks wrong (map not recognised repeatedly); dropping it"
+        );
+        self.learned = None;
+        self.learned_this_run = false;
+        self.gate.reset();
+        if let Some(p) = &self.learn_path
+            && let Err(e) = std::fs::remove_file(p)
+        {
+            log::warn!("cannot delete {}: {e}", p.display());
+        }
     }
 
     pub fn loaded_maps(&self) -> Vec<&'static str> {
         self.maps.iter().map(|m| m.0).collect()
     }
 
-    pub fn detect(&mut self, screen: &image::GrayImage, regions_px: &Regions) -> Detection {
-        if !is_map_open(screen, &regions_px.tab) {
+    /// `blind`: when the MAP tab template does not match, still run feature matching (a map
+    /// found means a map is open; nothing found means `Closed`, never `Unknown`).
+    pub fn detect(
+        &mut self,
+        screen: &image::GrayImage,
+        regions_px: &Regions,
+        blind: bool,
+    ) -> Detection {
+        let embedded = is_map_open(screen, &regions_px.tab);
+        let learned_only = !embedded
+            && self
+                .learned
+                .as_ref()
+                .is_some_and(|l| matches_template(screen, &regions_px.tab, l));
+        let tab = embedded || learned_only;
+        if tab || !blind {
+            self.gate.reset();
+        }
+        if !tab && !blind {
             self.last = None;
             return Detection::Closed;
         }
@@ -112,6 +202,15 @@ impl Detector {
         // 2) acquire across all other maps.
         for (mi, levels) in scan_plan(&self.maps, self.last) {
             if let Some(f) = find_in_levels(&feats, &self.maps[mi].1, &levels) {
+                if !tab && f.votes < BLIND_MIN_VOTES {
+                    continue;
+                }
+                if !tab {
+                    self.learn_tab(screen, &regions_px.tab);
+                }
+                if learned_only {
+                    self.heal.reset();
+                }
                 self.last = Some((mi, f.level));
                 return Detection::Found(MapView {
                     map_id: self.maps[mi].0,
@@ -121,7 +220,15 @@ impl Detector {
             }
         }
         self.last = None;
-        Detection::Unknown
+        self.gate.reset();
+        if tab {
+            if learned_only && self.heal.unknown() {
+                self.drop_poisoned_template();
+            }
+            Detection::Unknown
+        } else {
+            Detection::Closed
+        }
     }
 }
 
@@ -170,7 +277,7 @@ mod tests {
             detect: r.detect.scaled(w, h),
             panels: r.panels.iter().map(|p| p.scaled(w, h)).collect(),
         };
-        assert_eq!(det.detect(&img, &regions), Detection::Unknown);
+        assert_eq!(det.detect(&img, &regions, false), Detection::Unknown);
     }
 
     fn dummy_pyramid(n: usize) -> RefPyramid {

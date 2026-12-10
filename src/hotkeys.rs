@@ -2,11 +2,11 @@ use crate::config::Config;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use std::str::FromStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     ToggleOverlay,
     ToggleDebug,
-    ToggleGroup(usize),
+    ToggleCategory(String),
 }
 
 pub fn build_table(cfg: &Config) -> anyhow::Result<Vec<(HotKey, Action)>> {
@@ -18,9 +18,9 @@ pub fn build_table(cfg: &Config) -> anyhow::Result<Vec<(HotKey, Action)>> {
     if !cfg.hotkeys.debug.is_empty() {
         table.push((parse(&cfg.hotkeys.debug)?, Action::ToggleDebug));
     }
-    for (i, g) in cfg.groups.iter().enumerate() {
-        if !g.hotkey.is_empty() {
-            table.push((parse(&g.hotkey)?, Action::ToggleGroup(i)));
+    for cat in crate::catalog::MENU_ORDER {
+        if let Some(k) = cfg.hotkeys.categories.get(cat).filter(|k| !k.is_empty()) {
+            table.push((parse(k)?, Action::ToggleCategory(cat.to_string())));
         }
     }
     Ok(table)
@@ -52,7 +52,7 @@ impl Hotkeys {
                 continue;
             }
             if let Some((_, a)) = self.table.iter().find(|(id, _)| *id == ev.id) {
-                out.push(*a);
+                out.push(a.clone());
             }
         }
         out
@@ -70,28 +70,43 @@ mod tests {
         let table = build_table(&cfg).unwrap();
         assert!(table.iter().any(|(_, a)| *a == Action::ToggleOverlay));
         assert!(table.iter().any(|(_, a)| *a == Action::ToggleDebug));
-        let groups_with_keys = cfg.groups.iter().filter(|g| !g.hotkey.is_empty()).count();
+        for (cat, code) in [
+            ("containers", Code::F6),
+            ("locations", Code::F7),
+            ("quests", Code::F8),
+            ("arc", Code::F9),
+            ("nature", Code::F10),
+            ("events", Code::F11),
+        ] {
+            let hk = HotKey::new(Some(Modifiers::CONTROL), code);
+            assert!(
+                table
+                    .iter()
+                    .any(|(h, a)| *h == hk && *a == Action::ToggleCategory(cat.to_string())),
+                "{cat}"
+            );
+        }
         assert_eq!(
             table
                 .iter()
-                .filter(|(_, a)| matches!(a, Action::ToggleGroup(_)))
+                .filter(|(_, a)| matches!(a, Action::ToggleCategory(_)))
                 .count(),
-            groups_with_keys
+            6
         );
-        // Verify specific bindings match Config::default() (Locked=0 -> ctrl+F7, Loot=1 -> ctrl+F6, Events=6 -> skipped)
-        let locked_hk = HotKey::new(Some(Modifiers::CONTROL), Code::F7);
-        let loot_hk = HotKey::new(Some(Modifiers::CONTROL), Code::F6);
+    }
+
+    #[test]
+    fn empty_category_hotkey_is_skipped() {
+        let mut cfg = crate::config::Config::default();
+        cfg.hotkeys
+            .categories
+            .insert("events".into(), String::new());
+        let table = build_table(&cfg).unwrap();
         assert!(
-            table
+            !table
                 .iter()
-                .any(|(hk, a)| *hk == locked_hk && *a == Action::ToggleGroup(0))
+                .any(|(_, a)| *a == Action::ToggleCategory("events".into()))
         );
-        assert!(
-            table
-                .iter()
-                .any(|(hk, a)| *hk == loot_hk && *a == Action::ToggleGroup(1))
-        );
-        assert!(!table.iter().any(|(_, a)| *a == Action::ToggleGroup(6)));
     }
 
     #[test]

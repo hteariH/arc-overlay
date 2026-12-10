@@ -9,18 +9,68 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Input::{
+                GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+                RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+            },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
                 IsWindow, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassW,
                 SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow,
                 TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-                WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_QUIT, WNDCLASSW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+                WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
     core::w,
 };
+
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Virtual keys that raise `KEY_TRIGGER` (set by `register_raw_keyboard`).
+static MAP_VKS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static KEY_STATE: Mutex<crate::mapkeys::KeyState> = Mutex::new(crate::mapkeys::KeyState::new());
+static KEY_TRIGGER: AtomicBool = AtomicBool::new(false);
+
+/// Reads one `WM_INPUT` packet; sets `KEY_TRIGGER` on a key-down of a configured key.
+/// Never alters or consumes input.
+unsafe fn handle_raw_input(l: LPARAM) {
+    unsafe {
+        let hri = HRAWINPUT(l.0 as *mut core::ffi::c_void);
+        let header = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+        // RAWINPUT is 8-byte aligned; a u64 buffer keeps the cast below valid.
+        let mut buf = [0u64; 64];
+        let mut size = std::mem::size_of_val(&buf) as u32;
+        let n = GetRawInputData(
+            hri,
+            RID_INPUT,
+            Some(buf.as_mut_ptr().cast()),
+            &mut size,
+            header,
+        );
+        if n == u32::MAX || n < header {
+            return;
+        }
+        let raw = &*(buf.as_ptr() as *const RAWINPUT);
+        if raw.header.dwType != RIM_TYPEKEYBOARD.0 {
+            return;
+        }
+        let kb = raw.data.keyboard;
+        let down = kb.Message == WM_KEYDOWN || kb.Message == WM_SYSKEYDOWN;
+        let up = kb.Message == WM_KEYUP || kb.Message == WM_SYSKEYUP;
+        if (down || up)
+            && MAP_VKS.lock().is_ok_and(|v| v.contains(&kb.VKey))
+            && KEY_STATE.lock().is_ok_and(|mut s| s.event(kb.VKey, down))
+        {
+            KEY_TRIGGER.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 pub fn rgba_to_bgra_in_place(buf: &mut [u8]) {
     for px in buf.as_chunks_mut::<4>().0 {
@@ -36,6 +86,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         if m == WM_CLOSE {
             PostQuitMessage(0);
             return LRESULT(0);
+        }
+        if m == WM_INPUT {
+            handle_raw_input(l);
+            // Fall through: DefWindowProc must see WM_INPUT for Raw Input cleanup.
         }
         DefWindowProcW(h, m, w, l)
     }
@@ -192,6 +246,29 @@ impl Overlay {
             WDA_NONE
         };
         unsafe { SetWindowDisplayAffinity(self.hwnd, mode) }
+    }
+
+    /// Passively listens (RIDEV_INPUTSINK: works unfocused, never consumes keys) for key-downs
+    /// of `vks`; poll with `take_key_trigger`.
+    pub fn register_raw_keyboard(&self, vks: &[u16]) -> anyhow::Result<()> {
+        if let Ok(mut v) = MAP_VKS.lock() {
+            *v = vks.to_vec();
+        }
+        let dev = [RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: 6,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: self.hwnd,
+        }];
+        unsafe {
+            RegisterRawInputDevices(&dev, std::mem::size_of::<RAWINPUTDEVICE>() as u32)?;
+        }
+        Ok(())
+    }
+
+    /// True once per configured key press since the last call.
+    pub fn take_key_trigger(&self) -> bool {
+        KEY_TRIGGER.swap(false, Ordering::Relaxed)
     }
 
     pub fn pump(&self) -> bool {

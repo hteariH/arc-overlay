@@ -158,6 +158,84 @@ pub fn fetch_map(
     Ok(())
 }
 
+pub const ICON_BASE: &str = "https://static.metaforge.app/arc-raiders/";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct IconStats {
+    pub downloaded: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// Only plain relative paths: no `..`, root or drive prefix.
+fn safe_icon_path(p: &str) -> bool {
+    use std::path::Component;
+    !p.is_empty()
+        && Path::new(p)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        && !p.contains('\\')
+}
+
+/// Downloads each catalogue icon into `root/icons/<path>`. Individual failures are logged and
+/// counted, never fatal; existing files are kept unless `force` is set.
+pub fn fetch_icons(paths: &[String], src: &dyn TileSource, root: &Path, force: bool) -> IconStats {
+    let mut stats = IconStats {
+        downloaded: 0,
+        skipped: 0,
+        failed: 0,
+    };
+    for p in paths {
+        if !safe_icon_path(p) {
+            log::warn!("icon {p}: unsafe path, skipped");
+            stats.failed += 1;
+            continue;
+        }
+        let dst = root.join("icons").join(p);
+        if !force && dst.exists() {
+            stats.skipped += 1;
+            continue;
+        }
+        match write_icon(src, p, &dst) {
+            Ok(true) => stats.downloaded += 1,
+            Ok(false) => {
+                log::warn!("icon {p}: not found on server");
+                stats.failed += 1;
+            }
+            Err(e) => {
+                log::warn!("icon {p}: {e:#}");
+                stats.failed += 1;
+            }
+        }
+    }
+    log::info!(
+        "icons: {} downloaded, {} skipped, {} failed",
+        stats.downloaded,
+        stats.skipped,
+        stats.failed
+    );
+    stats
+}
+
+/// Ok(false) when the server has no such icon. Writes via `<name>.tmp` then renames into place.
+fn write_icon(src: &dyn TileSource, p: &str, dst: &Path) -> anyhow::Result<bool> {
+    let Some(bytes) = src.tile(&format!("{ICON_BASE}{p}"))? else {
+        return Ok(false);
+    };
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp_name = dst
+        .file_name()
+        .context("icon path has no file name")?
+        .to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = dst.with_file_name(tmp_name);
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, dst)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +291,83 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
         assert_eq!(meta.tile_px, 4.0);
         assert!(dir.join("markers.json").exists());
+    }
+
+    #[test]
+    fn rejects_unsafe_icon_paths() {
+        assert!(safe_icon_path("map-icons/a.png"));
+        for bad in [
+            "",
+            "../x.png",
+            "a/../../x.png",
+            "/abs.png",
+            "C:/x.png",
+            "a\\b.png",
+        ] {
+            assert!(!safe_icon_path(bad), "{bad}");
+        }
+        let root = std::env::temp_dir().join(format!("arcov-unsafe-{}", std::process::id()));
+        struct Never;
+        impl TileSource for Never {
+            fn tile(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+                panic!("must not download");
+            }
+        }
+        let s = fetch_icons(&["../evil.png".to_string()], &Never, &root, false);
+        assert_eq!((s.downloaded, s.failed), (0, 1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fetch_icons_downloads_skips_and_tolerates_failures() {
+        struct Fake;
+        impl TileSource for Fake {
+            fn tile(&self, url: &str) -> anyhow::Result<Option<Vec<u8>>> {
+                assert!(url.starts_with(ICON_BASE));
+                if url.ends_with("missing.png") {
+                    Ok(None)
+                } else if url.ends_with("boom.png") {
+                    anyhow::bail!("network down")
+                } else {
+                    Ok(Some(url.as_bytes().to_vec()))
+                }
+            }
+        }
+        let root = std::env::temp_dir().join(format!("arcov-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = vec![
+            "map-icons/a.png".to_string(),
+            "icons/b.webp".to_string(),
+            "map-icons/missing.png".to_string(),
+            "map-icons/boom.png".to_string(),
+        ];
+        let s = fetch_icons(&paths, &Fake, &root, false);
+        assert_eq!(
+            s,
+            IconStats {
+                downloaded: 2,
+                skipped: 0,
+                failed: 2
+            }
+        );
+        assert_eq!(
+            std::fs::read(root.join("icons/map-icons/a.png")).unwrap(),
+            format!("{ICON_BASE}map-icons/a.png").into_bytes()
+        );
+        assert!(root.join("icons/icons/b.webp").exists());
+        assert!(!root.join("icons/map-icons/a.png.tmp").exists());
+        let again = fetch_icons(&paths[..2], &Fake, &root, false);
+        assert_eq!(
+            again,
+            IconStats {
+                downloaded: 0,
+                skipped: 2,
+                failed: 0
+            }
+        );
+        let forced = fetch_icons(&paths[..1], &Fake, &root, true);
+        assert_eq!(forced.downloaded, 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
