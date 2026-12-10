@@ -7,6 +7,7 @@ pub mod features;
 pub mod fetch;
 pub mod geom;
 pub mod hotkeys;
+pub mod mapkeys;
 pub mod mapopen;
 pub mod maps;
 pub mod markers;

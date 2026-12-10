@@ -7,6 +7,11 @@
 - Markers are drawn with MetaForge icons; `arc-overlay-data fetch --icons` downloads them.
 - Category hotkeys `Ctrl+F6`-`Ctrl+F11`.
 - The selection is saved in `config.toml`.
+- The map is now recognised without the English "MAP" tab (`blind_detect`, default on), and
+  pressing the map key (`map_keys`, default `M`; passive Raw Input, nothing is blocked) makes
+  detection run immediately for 2 s.
+- Changed: `detect_interval_ms_closed` default is now 1000 ms. A `config.toml` saved earlier
+  keeps its stored value (500); delete the line to get the new default.
 - Changed: minimum supported Rust is now 1.92 (required by `tray-icon` 0.28).
 - Changed: `Ctrl+F7` now toggles Locations (was the Locked highlight); category hotkeys are
   `Ctrl+F6`-`Ctrl+F11`.

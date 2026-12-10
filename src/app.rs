@@ -6,6 +6,7 @@ use crate::{
     fetch::{MapMeta, map_dir},
     geom::{CoordMap, Rect},
     hotkeys::Hotkeys,
+    mapkeys::{self, Burst},
     maps, markers,
     overlay::Overlay,
     project::{self, MapView, PreparedMap},
@@ -170,6 +171,25 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             None
         }
     };
+    let mut burst = Burst::default();
+    let vks: Vec<u16> = cfg
+        .map_keys
+        .iter()
+        .filter_map(|n| {
+            let vk = mapkeys::parse_key(n);
+            if vk.is_none() {
+                log::warn!("map_keys: unknown key name {n:?}, ignored");
+            }
+            vk
+        })
+        .collect();
+    log::info!("map keys: {:?}", cfg.map_keys);
+    if !vks.is_empty() {
+        match overlay.register_raw_keyboard(&vks) {
+            Ok(()) => log::info!("raw input keyboard registered ({} keys)", vks.len()),
+            Err(e) => log::warn!("raw input unavailable: {e:#} (map key trigger disabled)"),
+        }
+    }
     let mut tip_map: Option<&'static str> = None;
     log::info!("running: {}x{}, maps {:?}", w, h, detector.loaded_maps());
 
@@ -241,6 +261,10 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             dirty = true;
         }
         let shown = sel.overlay();
+        if overlay.take_key_trigger() {
+            burst.trigger(now);
+            next = now;
+        }
         if shown && Instant::now() >= next {
             let open_before = view.is_some() || hint.is_some();
             let mut grabbed = capturer
@@ -272,7 +296,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             }
             if let Some(screen) = grabbed {
                 let t = Instant::now();
-                let (v, hnt) = match detector.detect(&screen, &regions) {
+                let (v, hnt) = match detector.detect(&screen, &regions, cfg.blind_detect) {
                     Detection::Found(v) => {
                         unknown_streak = 0;
                         (Some(v), None)
@@ -300,7 +324,10 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             }
             // Unrecognised map: a full scan of every map; retry at a slower pace than tracking,
             // backing off while it stays unrecognised (e.g. underground layers).
-            let interval = if view.is_some() || (open_before && hint.is_none()) {
+            let interval = if burst.active(Instant::now()) && view.is_none() {
+                cfg.detect_interval_ms_open
+                    .max(mapkeys::BURST_MIN_INTERVAL_MS)
+            } else if view.is_some() || (open_before && hint.is_none()) {
                 cfg.detect_interval_ms_open
             } else if hint.is_some() {
                 unknown_retry_ms(unknown_streak).max(cfg.detect_interval_ms_open)

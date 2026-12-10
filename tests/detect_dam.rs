@@ -179,13 +179,13 @@ fn detector_finds_dam_and_tracks_fast() {
         .to_luma8();
     let regions = regions_for(&img);
     let t0 = std::time::Instant::now();
-    let Detection::Found(v1) = d.detect(&img, &regions) else {
+    let Detection::Found(v1) = d.detect(&img, &regions, false) else {
         panic!("not found")
     };
     let full = t0.elapsed();
     assert_eq!(v1.map_id, "dam");
     let t1 = std::time::Instant::now();
-    let Detection::Found(v2) = d.detect(&img, &regions) else {
+    let Detection::Found(v2) = d.detect(&img, &regions, false) else {
         panic!("lost track")
     };
     let track = t1.elapsed();
@@ -205,7 +205,7 @@ fn detector_reports_closed_on_black_screen() {
     let mut d = detector();
     let img = image::GrayImage::new(2000, 1125);
     assert!(matches!(
-        d.detect(&img, &regions_for(&img)),
+        d.detect(&img, &regions_for(&img), false),
         Detection::Closed
     ));
 }
@@ -222,12 +222,12 @@ fn detector_fallback_recovers_on_zoom_jump() {
     let far = image::open("tests/fixtures/dam_far.png")
         .unwrap()
         .to_luma8();
-    let Detection::Found(v_mid) = d.detect(&mid, &regions_for(&mid)) else {
+    let Detection::Found(v_mid) = d.detect(&mid, &regions_for(&mid), false) else {
         panic!("mid not found")
     };
     assert_eq!(v_mid.map_id, "dam");
     // Jump from mid zoom (level 16) to far zoom (~level 7): tracking window fails, fallback finds far.
-    let Detection::Found(v_far) = d.detect(&far, &regions_for(&far)) else {
+    let Detection::Found(v_far) = d.detect(&far, &regions_for(&far), false) else {
         panic!("far fallback failed")
     };
     assert_eq!(v_far.map_id, "dam");
@@ -363,14 +363,23 @@ fn bench_detect_breakdown() {
     for _ in 0..runs {
         // reset last via black screen
         let black = image::GrayImage::new(2000, 1125);
-        assert!(matches!(d.detect(&black, &regions), Detection::Closed));
+        assert!(matches!(
+            d.detect(&black, &regions, false),
+            Detection::Closed
+        ));
 
         let t0 = Instant::now();
-        assert!(matches!(d.detect(&img, &regions), Detection::Found(_)));
+        assert!(matches!(
+            d.detect(&img, &regions, false),
+            Detection::Found(_)
+        ));
         t_det_acq.push(t0.elapsed());
 
         let t0 = Instant::now();
-        assert!(matches!(d.detect(&img, &regions), Detection::Found(_)));
+        assert!(matches!(
+            d.detect(&img, &regions, false),
+            Detection::Found(_)
+        ));
         t_det_trk.push(t0.elapsed());
     }
 
@@ -428,5 +437,56 @@ fn to_work_box_prefilter_maps_coordinates_like_plain_path() {
     assert!(
         (p.0 - 500.0 * k).abs() < 1.0 && (p.1 - 300.0 * k).abs() < 1.0,
         "{p:?} k={k}"
+    );
+}
+
+/// `dam_mid.png` with the MAP tab area painted black: the tab template cannot match.
+fn tab_blanked() -> (image::GrayImage, arc_overlay::config::Regions) {
+    let mut img = image::open("tests/fixtures/dam_mid.png")
+        .unwrap()
+        .to_luma8();
+    let regions = regions_for(&img);
+    let t = regions.tab;
+    for y in (t.y0.floor() as u32)..(t.y1.ceil() as u32).min(img.height()) {
+        for x in (t.x0.floor() as u32)..(t.x1.ceil() as u32).min(img.width()) {
+            img.put_pixel(x, y, image::Luma([0]));
+        }
+    }
+    (img, regions)
+}
+
+#[test]
+fn blind_detect_finds_map_without_tab() {
+    if skip_without_data() {
+        return;
+    }
+    let (img, regions) = tab_blanked();
+    let mut d = detector();
+    assert_eq!(d.detect(&img, &regions, false), Detection::Closed);
+    match d.detect(&img, &regions, true) {
+        Detection::Found(v) => assert_eq!(v.map_id, "dam"),
+        other => panic!("expected Found, got {other:?}"),
+    }
+}
+
+#[test]
+fn blind_detect_is_closed_on_noise_and_black() {
+    if skip_without_data() {
+        return;
+    }
+    let mut d = detector();
+    let black = image::GrayImage::new(1920, 1080);
+    assert_eq!(
+        d.detect(&black, &regions_for(&black), true),
+        Detection::Closed
+    );
+    let mut state = 0x1234_5678u32;
+    let noise = image::GrayImage::from_fn(1920, 1080, |_, _| {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        image::Luma([(state >> 24) as u8])
+    });
+    assert_eq!(
+        d.detect(&noise, &regions_for(&noise), true),
+        Detection::Closed
     );
 }

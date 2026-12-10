@@ -101,8 +101,16 @@ impl Detector {
         self.maps.iter().map(|m| m.0).collect()
     }
 
-    pub fn detect(&mut self, screen: &image::GrayImage, regions_px: &Regions) -> Detection {
-        if !is_map_open(screen, &regions_px.tab) {
+    /// `blind`: when the MAP tab template does not match, still run feature matching (a map
+    /// found means a map is open; nothing found means `Closed`, never `Unknown`).
+    pub fn detect(
+        &mut self,
+        screen: &image::GrayImage,
+        regions_px: &Regions,
+        blind: bool,
+    ) -> Detection {
+        let tab = is_map_open(screen, &regions_px.tab);
+        if !tab && !blind {
             self.last = None;
             return Detection::Closed;
         }
@@ -121,7 +129,11 @@ impl Detector {
             }
         }
         self.last = None;
-        Detection::Unknown
+        if tab {
+            Detection::Unknown
+        } else {
+            Detection::Closed
+        }
     }
 }
 
@@ -170,7 +182,7 @@ mod tests {
             detect: r.detect.scaled(w, h),
             panels: r.panels.iter().map(|p| p.scaled(w, h)).collect(),
         };
-        assert_eq!(det.detect(&img, &regions), Detection::Unknown);
+        assert_eq!(det.detect(&img, &regions, false), Detection::Unknown);
     }
 
     fn dummy_pyramid(n: usize) -> RefPyramid {

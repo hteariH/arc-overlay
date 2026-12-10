@@ -21,7 +21,7 @@ fn main() -> anyhow::Result<()> {
         panels: r.panels.iter().map(|p| p.scaled(w, h)).collect(),
     };
     let mut det = Detector::load(std::path::Path::new("data"))?;
-    let Detection::Found(view) = det.detect(&shot.to_luma8(), &regions) else {
+    let Detection::Found(view) = det.detect(&shot.to_luma8(), &regions, false) else {
         anyhow::bail!("map not found")
     };
     let dir = arc_overlay::fetch::map_dir(std::path::Path::new("data"), view.map_id);

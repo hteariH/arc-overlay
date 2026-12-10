@@ -56,6 +56,11 @@ pub struct Regions {
 pub struct Config {
     pub detect_interval_ms_closed: u64,
     pub detect_interval_ms_open: u64,
+    /// Run feature matching even when the MAP tab template does not match.
+    pub blind_detect: bool,
+    /// Keys (e.g. "M", "Tab", "F3") whose press makes map detection run immediately.
+    /// Read passively via Raw Input; empty disables the trigger.
+    pub map_keys: Vec<String>,
     pub hotkeys: Hotkeys,
     pub regions: Regions,
     /// Marker size at 2160 px screen height; scaled by `screen_h / 2160`.
@@ -73,8 +78,10 @@ impl Default for Config {
             y1: y1 / 1125.0,
         };
         Config {
-            detect_interval_ms_closed: 500,
+            detect_interval_ms_closed: 1000,
             detect_interval_ms_open: 50,
+            blind_detect: true,
+            map_keys: vec!["M".into()],
             hotkeys: Hotkeys {
                 toggle_overlay: "ctrl+F5".into(),
                 debug: "ctrl+F12".into(),
@@ -158,6 +165,14 @@ mod tests {
         assert!(p.exists());
         let b = Config::load_or_create(&p).unwrap();
         assert_eq!(a, b);
+    }
+    #[test]
+    fn old_config_without_new_fields_gets_defaults() {
+        let c: Config = toml::from_str("detect_interval_ms_open = 40\n").unwrap();
+        assert!(c.blind_detect);
+        assert_eq!(c.map_keys, vec!["M".to_string()]);
+        assert_eq!(c.detect_interval_ms_open, 40);
+        assert_eq!(c.detect_interval_ms_closed, 1000);
     }
     #[test]
     fn load_error_names_the_file() {

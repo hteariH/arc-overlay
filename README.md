@@ -74,12 +74,26 @@ Tests: `cargo test --release`. The detection tests need the Dam reference map
 
 ## How it works
 
-The app captures the primary monitor a few times a second. When the highlighted MAP tab is on
-screen, it matches FAST/BRIEF features of the map area against a multi-scale pyramid of each
-map's reference image (stitched from MetaForge tiles) to find which map is open and its
-pan/zoom. MetaForge marker coordinates are then projected onto the screen and drawn in a
+The app captures the primary monitor about once a second. It matches FAST/BRIEF features of
+the map area against a multi-scale pyramid of each map's reference image (stitched from
+MetaForge tiles) to find which map is open and its pan/zoom. The map is recognised by this
+matching alone, so the English "MAP" tab is not required (`blind_detect = false` restores
+tab-only detection and lower idle CPU). Pressing the map key (default `M`, `map_keys` in
+`config.toml`) makes the map appear immediately: the key is read passively via Raw Input (never
+blocked or altered) and starts a 2 s burst of fast detection. MetaForge marker coordinates are then projected onto the screen and drawn in a
 top-most, click-through layered window excluded from capture. Design notes:
 [`docs/superpowers/specs`](docs/superpowers/specs/2026-12-09-arc-map-overlay-design.md).
+
+## Settings
+
+Selected `config.toml` fields (next to the exe):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `blind_detect` | `true` | Recognise the map by matching even when the MAP tab is not seen |
+| `map_keys` | `["M"]` | Keys that trigger immediate detection (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Tab`, `Escape`, `Space`); `[]` disables |
+| `detect_interval_ms_closed` | `1000` | Milliseconds between detection attempts while no map is shown |
+| `detect_interval_ms_open` | `50` | Milliseconds between attempts while tracking an open map |
 
 ## Limitations
 
