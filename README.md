@@ -18,7 +18,9 @@ from screenshots and streams.
 
 1. Download `arc-overlay-<version>-windows-x64.zip` from [Releases](https://github.com/hteariH/arc-overlay/releases)
    and extract it anywhere.
-2. Download the map data (a few minutes; repeat to refresh markers, maps fetched in the last 24 h are skipped):
+2. Map data: **the first start downloads it automatically** (a few minutes; the tray tooltip shows
+   progress and the app restarts itself when done). To refresh it later use the tray item
+   **Update map data**, or run the downloader by hand (maps fetched in the last 24 h are skipped):
    ```powershell
    cd <extracted folder>
    .\arc-overlay-data.exe fetch --all
@@ -35,7 +37,8 @@ from screenshots and streams.
 
 Right-click the tray icon for a MetaForge-style menu: **Overlay** on/off; one submenu per category
 (Containers, Locations, Quests, ARC, Nature, Events) with a **Show <category>** master switch, **All** /
-**None**, and a check mark per subcategory; **Debug info**; **Open data folder**; **Exit**. Your
+**None**, and a check mark per subcategory; **Debug info**; **Update map data** (downloads in the background, then restarts the app if
+anything new arrived); **Open data folder**; **Exit**. Your
 choices are saved in `config.toml` and restored on the next start. Hotkeys (change them in
 `config.toml`) are shown next to the menu entries:
 
@@ -54,8 +57,8 @@ Exit via tray menu -> Exit.
 
 ## Files
 
-Base directory: if the exe's folder contains `data/`, that folder is used; otherwise the **current
-working directory** is used (whether or not it has `data/`). The base directory holds `data/`,
+Base directory: the exe's folder. Only if that has no `data/` and the current working directory
+does (development via `cargo run`) is the working directory used. The base directory holds `data/`,
 `config.toml` and the log `arc-overlay.log` (overwritten on each start). If startup fails, an error
 box shows the reason and the log path.
 
@@ -93,7 +96,7 @@ Selected `config.toml` fields (next to the exe):
 | Field | Default | Meaning |
 |---|---|---|
 | `blind_detect` | `true` | Allow matching without the MAP tab during a key burst and while a map is shown, and learn the tab look |
-| `map_keys` | `["M"]` | Keys that trigger immediate detection (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Tab`, `Escape`, `Space`); `[]` disables |
+| `map_keys` | `["M"]` | Keys that trigger immediate detection (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Tab`, `Escape`, `Space`, or the mouse side buttons `Mouse4` / `MouseBack` / `XButton1` and `Mouse5` / `MouseForward` / `XButton2`); `[]` disables |
 | `detect_interval_ms_closed` | `500` | Milliseconds between (cheap, tab-only) checks while no map is shown |
 | `detect_interval_ms_open` | `50` | Milliseconds between attempts while tracking an open map |
 

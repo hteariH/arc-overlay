@@ -3,7 +3,7 @@ use crate::{
     catalog::{Catalog, Legend},
     config::{Config, Regions},
     detector::{Detection, Detector},
-    fetch::{MapMeta, map_dir},
+    fetch::{self, HttpTileSource, MapMeta, map_dir},
     geom::{CoordMap, Rect},
     hotkeys::Hotkeys,
     mapkeys::{self, Burst},
@@ -20,6 +20,7 @@ use anyhow::Context;
 use std::{
     collections::HashMap,
     path::Path,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -98,6 +99,44 @@ fn should_attempt_restart(closed: bool, last_restart: Option<Instant>, now: Inst
         && last_restart.is_none_or(|t| now.saturating_duration_since(t) >= CAPTURE_RESTART_COOLDOWN)
 }
 
+/// Messages from the background data download to the main loop.
+enum DownloadMsg {
+    Progress(String, usize, usize),
+    Done(fetch::FetchAllStats),
+}
+
+/// Starts `fetch_all` on a background thread; messages arrive on the returned receiver.
+fn start_download(data: &Path) -> mpsc::Receiver<DownloadMsg> {
+    let (tx, rx) = mpsc::channel();
+    let data = data.to_path_buf();
+    let spawned = std::thread::Builder::new()
+        .name("data-download".into())
+        .spawn({
+            let tx = tx.clone();
+            move || {
+                let src = HttpTileSource::new();
+                let stats = fetch::fetch_all(&data, &src, false, &mut |id, i, n| {
+                    let _ = tx.send(DownloadMsg::Progress(id.to_string(), i, n));
+                });
+                let _ = tx.send(DownloadMsg::Done(stats));
+            }
+        });
+    if let Err(e) = spawned {
+        log::error!("cannot start the download thread: {e}");
+        // Dropping `tx` here disconnects the receiver, which the main loop treats as a failure.
+    }
+    rx
+}
+
+/// Tooltip text once a download finished without anything new.
+fn download_tooltip(stats: &fetch::FetchAllStats, total_maps: usize) -> &'static str {
+    if stats.maps_failed >= total_maps {
+        "arc-overlay \u{2014} data update failed (see log)"
+    } else {
+        "arc-overlay \u{2014} map data is up to date"
+    }
+}
+
 fn load_map(root: &Path, id: &str) -> anyhow::Result<(Vec<markers::Marker>, CoordMap)> {
     let dir = map_dir(root, id);
     let meta_path = dir.join("meta.json");
@@ -121,7 +160,15 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         data.display()
     );
     let t_load = Instant::now();
-    let mut detector = Detector::load(&data)?;
+    let mut auto_download = false;
+    let mut detector = match Detector::load(&data) {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("{e:#}; starting without map data and downloading it now");
+            auto_download = true;
+            Detector::empty()
+        }
+    };
     let mut loaded: Vec<(&'static str, Vec<markers::Marker>, CoordMap)> = Vec::new();
     for id in detector.loaded_maps() {
         match load_map(&data, id) {
@@ -192,6 +239,14 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         }
     }
     let mut tip_map: Option<&'static str> = None;
+    let mut download: Option<mpsc::Receiver<DownloadMsg>> = None;
+    let mut relaunch = false;
+    if auto_download {
+        download = Some(start_download(&data));
+        if let Some(t) = &tray {
+            t.set_updating(true);
+        }
+    }
     log::info!("running: {}x{}, maps {:?}", w, h, detector.loaded_maps());
 
     while overlay.pump() {
@@ -215,6 +270,16 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 TrayAction::ToggleCategory(c) => sel.toggle_category(&c),
                 TrayAction::SetEntry(i, on) => sel.set_entry(i, on),
                 TrayAction::SetAll(c, on) => sel.set_all(&c, on),
+                TrayAction::UpdateData => {
+                    changed = false;
+                    if download.is_none() {
+                        log::info!("tray: updating map data");
+                        download = Some(start_download(&data));
+                        if let Some(t) = &tray {
+                            t.set_updating(true);
+                        }
+                    }
+                }
                 TrayAction::OpenDataFolder => {
                     changed = false;
                     if let Err(e) = std::process::Command::new("explorer").arg(&data).spawn() {
@@ -239,6 +304,54 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         }
         if exit {
             break;
+        }
+        if let Some(rx) = &download {
+            let mut finished = None;
+            loop {
+                match rx.try_recv() {
+                    Ok(DownloadMsg::Progress(id, i, n)) => {
+                        if let Some(t) = &tray {
+                            t.set_tooltip(&format!(
+                                "arc-overlay \u{2014} downloading {id} ({i}/{n})"
+                            ));
+                        }
+                    }
+                    Ok(DownloadMsg::Done(stats)) => {
+                        finished = Some(Some(stats));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        log::error!("data download thread ended unexpectedly");
+                        finished = Some(None);
+                        break;
+                    }
+                }
+            }
+            if let Some(result) = finished {
+                download = None;
+                if let Some(t) = &tray {
+                    t.set_updating(false);
+                }
+                match result {
+                    Some(stats) if stats.changed() => {
+                        log::info!("map data updated ({stats:?}); relaunching");
+                        relaunch = true;
+                        break;
+                    }
+                    Some(stats) => {
+                        log::info!("map data download finished, nothing new ({stats:?})");
+                        if let Some(t) = &tray {
+                            t.set_tooltip(download_tooltip(&stats, maps::MAPS.len()));
+                        }
+                    }
+                    None => {
+                        if let Some(t) = &tray {
+                            t.set_tooltip("arc-overlay \u{2014} data update failed (see log)");
+                        }
+                    }
+                }
+            }
         }
         let now = Instant::now();
         let closed = capturer.as_ref().is_none_or(Capturer::is_closed);
@@ -395,7 +508,29 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     if let Err(e) = cfg.save(&cfg_path) {
         log::warn!("cannot save {}: {e:#}", cfg_path.display());
     }
+    if relaunch {
+        // Release the overlay window, tray icon, hotkeys and capture session first so the new
+        // instance can take them.
+        drop(overlay);
+        drop(tray);
+        drop(hotkeys);
+        drop(capturer);
+        relaunch_self(exe_dir);
+    }
     Ok(())
+}
+
+fn relaunch_self(exe_dir: &Path) {
+    match std::env::current_exe() {
+        Ok(exe) => match std::process::Command::new(&exe)
+            .current_dir(exe_dir)
+            .spawn()
+        {
+            Ok(child) => log::info!("relaunched {} (pid {})", exe.display(), child.id()),
+            Err(e) => log::error!("cannot relaunch {}: {e}", exe.display()),
+        },
+        Err(e) => log::error!("cannot relaunch: current_exe: {e}"),
+    }
 }
 
 #[cfg(test)]

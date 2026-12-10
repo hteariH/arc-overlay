@@ -11,13 +11,14 @@ use windows::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             Input::{
                 GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
-                RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+                RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
-                IsWindow, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassW,
-                SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow,
-                TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+                IsWindow, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RI_MOUSE_BUTTON_4_DOWN,
+                RI_MOUSE_BUTTON_5_DOWN, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
+                SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
+                ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
                 WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
                 WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -57,6 +58,19 @@ unsafe fn handle_raw_input(l: LPARAM) {
             return;
         }
         let raw = &*(buf.as_ptr() as *const RAWINPUT);
+        if raw.header.dwType == RIM_TYPEMOUSE.0 {
+            let flags = u32::from(raw.data.mouse.Anonymous.Anonymous.usButtonFlags);
+            for (flag, vk) in [
+                (RI_MOUSE_BUTTON_4_DOWN, crate::mapkeys::VK_XBUTTON1),
+                (RI_MOUSE_BUTTON_5_DOWN, crate::mapkeys::VK_XBUTTON2),
+            ] {
+                // Mouse buttons do not auto-repeat, so every down is a trigger.
+                if flags & flag != 0 && MAP_VKS.lock().is_ok_and(|v| v.contains(&vk)) {
+                    KEY_TRIGGER.store(true, Ordering::Relaxed);
+                }
+            }
+            return;
+        }
         if raw.header.dwType != RIM_TYPEKEYBOARD.0 {
             return;
         }
@@ -248,18 +262,33 @@ impl Overlay {
         unsafe { SetWindowDisplayAffinity(self.hwnd, mode) }
     }
 
-    /// Passively listens (RIDEV_INPUTSINK: works unfocused, never consumes keys) for key-downs
-    /// of `vks`; poll with `take_key_trigger`.
+    /// Passively listens (RIDEV_INPUTSINK: works unfocused, never consumes input) for key-downs
+    /// of `vks`; poll with `take_key_trigger`. The mouse is only registered when `vks` contains
+    /// a mouse button (Mouse4/Mouse5), the keyboard only when it contains a keyboard key.
     pub fn register_raw_keyboard(&self, vks: &[u16]) -> anyhow::Result<()> {
         if let Ok(mut v) = MAP_VKS.lock() {
             *v = vks.to_vec();
         }
-        let dev = [RAWINPUTDEVICE {
-            usUsagePage: 1,
-            usUsage: 6,
-            dwFlags: RIDEV_INPUTSINK,
-            hwndTarget: self.hwnd,
-        }];
+        let mut dev = Vec::new();
+        if vks.iter().any(|&k| !crate::mapkeys::is_mouse_vk(k)) {
+            dev.push(RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 6,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: self.hwnd,
+            });
+        }
+        if vks.iter().any(|&k| crate::mapkeys::is_mouse_vk(k)) {
+            dev.push(RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 2,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: self.hwnd,
+            });
+        }
+        if dev.is_empty() {
+            return Ok(());
+        }
         unsafe {
             RegisterRawInputDevices(&dev, std::mem::size_of::<RAWINPUTDEVICE>() as u32)?;
         }

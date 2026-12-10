@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `map_keys` accepts the mouse side buttons: `Mouse4` (`MouseBack`, `XButton1`) and `Mouse5`
+  (`MouseForward`, `XButton2`). The mouse is only listened to (Raw Input, read-only) when such a
+  key is configured.
+- Tray item **Update map data**: downloads maps and icons in the background (progress in the
+  tray tooltip) and restarts the app when something new was written.
+- First run without map data: the app starts, downloads the data automatically and restarts.
+- Changed: the base directory is the exe's folder; the current directory is only used when the
+  exe's folder has no `data/` and the current one does.
+
 ## 0.2.0 — 2026-12-10
 
 - Tray icon with a MetaForge-style menu: per-category submenus with per-subcategory filters

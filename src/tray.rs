@@ -21,6 +21,7 @@ pub enum TrayAction {
     ToggleCategory(String),
     SetEntry(EntryId, bool),
     SetAll(String, bool),
+    UpdateData,
     OpenDataFolder,
     Exit,
 }
@@ -44,6 +45,7 @@ pub fn menu_id(a: &TrayAction) -> String {
         TrayAction::SetEntry(id, _) => format!("entry:{id}"),
         TrayAction::SetAll(c, true) => format!("all:{c}"),
         TrayAction::SetAll(c, false) => format!("none:{c}"),
+        TrayAction::UpdateData => "update-data".into(),
         TrayAction::OpenDataFolder => "open-data".into(),
         TrayAction::Exit => "exit".into(),
     }
@@ -54,6 +56,7 @@ pub fn parse_menu_id(id: &str, checked: bool) -> Option<TrayAction> {
     Some(match id {
         "overlay" => TrayAction::ToggleOverlay,
         "debug" => TrayAction::ToggleDebug,
+        "update-data" => TrayAction::UpdateData,
         "open-data" => TrayAction::OpenDataFolder,
         "exit" => TrayAction::Exit,
         _ => {
@@ -132,7 +135,11 @@ fn label(text: &str, hotkey: Option<&String>) -> String {
 pub struct Tray {
     icon: TrayIcon,
     checks: Vec<(String, CheckMenuItem)>,
+    update_item: MenuItem,
 }
+
+const UPDATE_LABEL: &str = "Update map data";
+const UPDATING_LABEL: &str = "Updating map data\u{2026}";
 
 impl Tray {
     pub fn new(
@@ -188,6 +195,13 @@ impl Tray {
             debug,
         );
         menu.append(&dbg)?;
+        let update_item = MenuItem::with_id(
+            MenuId::new(menu_id(&TrayAction::UpdateData)),
+            UPDATE_LABEL,
+            true,
+            None,
+        );
+        menu.append(&update_item)?;
         menu.append(&MenuItem::with_id(
             MenuId::new(menu_id(&TrayAction::OpenDataFolder)),
             "Open data folder",
@@ -210,7 +224,11 @@ impl Tray {
             .with_tooltip("arc-overlay")
             .with_icon(Icon::from_rgba(rgba, w, h)?)
             .build()?;
-        Ok(Tray { icon, checks })
+        Ok(Tray {
+            icon,
+            checks,
+            update_item,
+        })
     }
 
     /// Pending menu clicks as actions.
@@ -246,6 +264,16 @@ impl Tray {
         }
     }
 
+    /// Disables the "Update map data" item (and relabels it) while a download runs.
+    pub fn set_updating(&self, updating: bool) {
+        self.update_item.set_enabled(!updating);
+        self.update_item.set_text(if updating {
+            UPDATING_LABEL
+        } else {
+            UPDATE_LABEL
+        });
+    }
+
     pub fn set_tooltip(&self, text: &str) {
         if let Err(e) = self.icon.set_tooltip(Some(text)) {
             log::warn!("tray tooltip: {e}");
@@ -264,6 +292,7 @@ mod tests {
             TrayAction::ToggleCategory("arc".into()),
             TrayAction::SetAll("containers".into(), true),
             TrayAction::SetAll("containers".into(), false),
+            TrayAction::UpdateData,
             TrayAction::OpenDataFolder,
             TrayAction::Exit,
         ] {
