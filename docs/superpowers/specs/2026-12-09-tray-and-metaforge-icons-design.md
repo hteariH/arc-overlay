@@ -143,6 +143,33 @@ depending on it:
   `Escape`, `Space` (case-insensitive); unknown names are logged and ignored.
 - Raw Input registration failure → `warn!`, detection works without the trigger.
 
+## Mouse buttons as map keys; data download from the tray (added 2026-12-10)
+
+- **Mouse map keys.** `map_keys` also accepts `Mouse4` (alias `MouseBack`, `XButton1`, VK 0x05)
+  and `Mouse5` (alias `MouseForward`, `XButton2`, VK 0x06). When any configured key is a mouse
+  button the overlay window also registers Raw Input for the mouse (usage page 1, usage 2,
+  `RIDEV_INPUTSINK`, read-only; never registered when no mouse key is configured).
+  `RI_MOUSE_BUTTON_4_DOWN` / `RI_MOUSE_BUTTON_5_DOWN` count as key-down of VK 0x05 / 0x06 (no
+  auto-repeat for mouse buttons). Default `map_keys` stays `["M"]`.
+- **Tray "Update map data".** A menu item (above "Open data folder") runs the same work as
+  `arc-overlay-data fetch --all` (all maps, then icons, no `--force`: maps fetched < 24 h ago
+  are skipped) on a background thread, sharing one library function with the CLI. While it
+  runs the item is disabled and reads "Updating map data…"; the tray tooltip shows progress
+  ("arc-overlay — downloading <map> (i/n)"). Overlay and detection keep running. When it
+  finishes:
+  - something new was written (any map or icon downloaded) → save config and relaunch the app
+    (spawn `current_exe()` after the overlay, tray and hotkeys are dropped, then exit) so the
+    new data is loaded;
+  - nothing new → tooltip "arc-overlay — map data is up to date" and the item is enabled again;
+  - every map failed → tooltip "arc-overlay — data update failed (see log)", item enabled.
+- **First run without data.** If `data/` has no loaded maps the app starts anyway (empty
+  detector: always `Closed`, nothing drawn), logs a warning and starts the download
+  automatically; after it, the relaunch loads the data. If the download fails the app keeps
+  running and the tray item can retry.
+- **Data location.** The base directory is the exe's directory. Only when that has no `data/`
+  and the current directory does (development via `cargo run`) is the current directory used.
+  (Previously an installed exe without `data/` used the current directory.)
+
 ## Components
 
 | Unit | Responsibility | Depends on |

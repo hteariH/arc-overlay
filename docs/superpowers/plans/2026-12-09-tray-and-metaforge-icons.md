@@ -950,3 +950,25 @@ Spec section: "Map-open detection: key trigger and blind matching".
 - [ ] **Step 3: Implement** as in Interfaces. Update existing `detect` call sites (app, tests, examples, bins).
 - [ ] **Step 4: Verify** full `cargo test --release`, clippy `-D warnings --locked`, fmt; smoke run the exe from the repo root for a few seconds: log shows raw-input registration OK (add an `info!` line `map keys: [...]`), no warnings; kill it. README: "How it works" — map is recognised by matching even without the tab; pressing the map key (default M, `map_keys` in config) makes it appear immediately; config table rows for `blind_detect`, `map_keys`, new closed interval. CHANGELOG Unreleased: entry.
 - [ ] **Step 5: Commit** `feat: map key trigger (raw input) and tab-independent map detection`
+
+---
+
+### Task 8: Mouse map keys and tray data download
+
+Spec section: "Mouse buttons as map keys; data download from the tray".
+
+**Files:** `src/mapkeys.rs`, `src/overlay.rs`, `src/fetch.rs`, `src/bin/arc-overlay-data.rs`, `src/bin/arc-overlay.rs`, `src/app.rs`, `src/tray.rs`, `src/detector.rs` (empty detector), `Cargo.toml` (windows features if needed), `README.md`, `CHANGELOG.md`.
+
+**Interfaces:**
+- `mapkeys::parse_key`: add `mouse4`/`mouseback`/`xbutton1` → `0x05`, `mouse5`/`mouseforward`/`xbutton2` → `0x06`; `pub fn is_mouse_vk(vk: u16) -> bool`.
+- Overlay raw input: register the mouse device only when a mouse VK is configured; in `WM_INPUT` handle `RIM_TYPEMOUSE` with `usButtonFlags & RI_MOUSE_BUTTON_4_DOWN/5_DOWN`. Keep keyboard behaviour unchanged.
+- `fetch::fetch_all(root: &Path, src: &dyn TileSource, force: bool, progress: &mut dyn FnMut(&str, usize, usize)) -> FetchAllStats` with `pub struct FetchAllStats { pub maps_updated: usize, pub maps_skipped: usize, pub maps_failed: usize, pub icons: IconStats }` and `fn changed(&self) -> bool` (maps_updated > 0 || icons.downloaded > 0). `fetch_map` returns `anyhow::Result<bool>` (true = written, false = skipped < 24 h). CLI `--all` uses `fetch_all`.
+- `Detector::empty()` (no maps; `detect` → `Closed`); `Detector::load` returning the "no map data" error is handled in `app::run` by falling back to `Detector::empty()` + warn + auto-start download.
+- Tray: `TrayAction::UpdateData` (menu id `update-data`), `Tray::set_updating(&self, bool)` (disable/enable + label). App: background `std::thread` running `fetch_all` with `HttpTileSource`; progress and result sent over an `mpsc` channel polled each loop iteration; at most one download at a time. On `changed()` → set a `relaunch` flag, break the loop, save config, drop overlay/tray/hotkeys/capturer, then `std::process::Command::new(current_exe).current_dir(exe_dir).spawn()`; `run` returns Ok.
+- `bin/arc-overlay.rs`: base dir rule per spec (exe dir unless it lacks `data/` and the cwd has one).
+
+- [ ] **Step 1: Failing tests:** `parse_key` mouse names (incl. case/aliases) and `is_mouse_vk`; `fetch_all` with a fake `TileSource` (progress called once per map with increasing index and total = map count; stats: one map fails, others written; second run within 24 h → all skipped, `changed() == false` when icons also exist); `fetch_map` returns `Ok(false)` when skipped; `Detector::empty().detect(..) == Closed`; tray `menu_id`/`parse_menu_id` round trip for `UpdateData`; base-dir selection as a pure function `fn pick_base(exe_dir, cwd, exists: impl Fn(&Path)->bool) -> PathBuf`.
+- [ ] **Step 2: Run** → compile errors.
+- [ ] **Step 3: Implement** per Interfaces.
+- [ ] **Step 4: Verify** full tests, clippy `-D warnings --locked`, fmt. Smoke runs: (a) normal start from repo root (data present) — no warnings, then kill; (b) copy the built `arc-overlay.exe` alone into an empty temp dir and start it there: the log (in that dir) shows the no-data warning and download progress starting; kill it after it has downloaded at least one map (or ~60 s) and remove the temp dir. README (tray menu, first run downloads data automatically, mouse keys in `map_keys`) and CHANGELOG (Unreleased).
+- [ ] **Step 5: Commit** `feat: mouse buttons as map keys; update map data from the tray; first run downloads data`
