@@ -4,6 +4,7 @@ use image::RgbImage;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -90,6 +91,20 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// The cached set may be skipped only when `meta.json` parses and is < 24 h old and the files
+/// it describes exist; anything else (corrupt meta, missing reference) is re-downloaded.
+fn cache_is_fresh(dir: &Path) -> bool {
+    let Ok(s) = std::fs::read_to_string(dir.join("meta.json")) else {
+        return false;
+    };
+    let Ok(m) = serde_json::from_str::<MapMeta>(&s) else {
+        return false;
+    };
+    now().saturating_sub(m.fetched_at_unix) < 24 * 3600
+        && dir.join("reference.png").is_file()
+        && dir.join("markers.json").is_file()
+}
+
 pub fn fetch_map(
     def: &MapDef,
     src: &dyn TileSource,
@@ -97,13 +112,9 @@ pub fn fetch_map(
     force: bool,
 ) -> anyhow::Result<bool> {
     let dir = map_dir(root, def.id);
-    let meta_path = dir.join("meta.json");
-    if !force && let Ok(s) = std::fs::read_to_string(&meta_path) {
-        let m: MapMeta = serde_json::from_str(&s)?;
-        if now().saturating_sub(m.fetched_at_unix) < 24 * 3600 {
-            log::info!("{}: fetched < 24h ago, skipping (use --force)", def.id);
-            return Ok(false);
-        }
+    if !force && cache_is_fresh(&dir) {
+        log::info!("{}: fetched < 24h ago, skipping (use --force)", def.id);
+        return Ok(false);
     }
     std::fs::create_dir_all(&dir)?;
     let n = 1u32 << def.zoom;
@@ -176,16 +187,40 @@ impl FetchAllStats {
 
 /// Fetches every map, then the catalogue icons, into `root`. A failing map is logged and
 /// counted (its old data is kept). `progress(map_id, index, total)` is called before each map
-/// with `index` counting from 1.
+/// with `index` counting from 1, then once more as `("icons", total, total)` before the icons.
 pub fn fetch_all(
     root: &Path,
     src: &dyn TileSource,
     force: bool,
     progress: &mut dyn FnMut(&str, usize, usize),
 ) -> FetchAllStats {
+    fetch_all_cancellable(root, src, force, &AtomicBool::new(false), progress)
+}
+
+/// `fetch_all` that stops starting new maps (and skips the icons) once `cancel` is set.
+pub fn fetch_all_cancellable(
+    root: &Path,
+    src: &dyn TileSource,
+    force: bool,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str, usize, usize),
+) -> FetchAllStats {
     let total = crate::maps::MAPS.len();
     let (mut updated, mut skipped, mut failed) = (0, 0, 0);
     for (i, def) in crate::maps::MAPS.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            log::info!("data download cancelled");
+            return FetchAllStats {
+                maps_updated: updated,
+                maps_skipped: skipped,
+                maps_failed: failed,
+                icons: IconStats {
+                    downloaded: 0,
+                    skipped: 0,
+                    failed: 0,
+                },
+            };
+        }
         log::info!("[{}/{total}] downloading {}", i + 1, def.id);
         progress(def.id, i + 1, total);
         match fetch_map(def, src, root, force) {
@@ -197,6 +232,7 @@ pub fn fetch_all(
             }
         }
     }
+    progress("icons", total, total);
     let icons = fetch_icons(
         &crate::catalog::Catalog::embedded().icon_paths(),
         src,
@@ -376,10 +412,11 @@ mod tests {
         let stats = fetch_all(&root, &src, false, &mut |id, i, n| {
             calls.push((id.to_string(), i, n))
         });
-        assert_eq!(calls.len(), total);
-        for (k, (_, i, n)) in calls.iter().enumerate() {
+        assert_eq!(calls.len(), total + 1);
+        for (k, (_, i, n)) in calls[..total].iter().enumerate() {
             assert_eq!((*i, *n), (k + 1, total));
         }
+        assert_eq!(calls[total], ("icons".to_string(), total, total));
         assert_eq!(stats.maps_failed, 1);
         assert_eq!(stats.maps_updated, total - 1);
         assert_eq!(stats.maps_skipped, 0);
@@ -412,6 +449,52 @@ mod tests {
         assert!(!fetch_map(def, &fake, &root, false).unwrap());
         assert!(fetch_map(def, &fake, &root, true).unwrap());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn seeded_fake(def: &MapDef) -> Fake {
+        let mut tiles = HashMap::new();
+        tiles.insert(def.tile_url_for(0, 0), png([1, 1, 1]));
+        Fake {
+            tiles,
+            markers: r#"{"allData":[]}"#.into(),
+        }
+    }
+
+    #[test]
+    fn missing_reference_or_corrupt_meta_is_refetched() {
+        let def = crate::maps::by_id("dam").unwrap();
+        let fake = seeded_fake(def);
+        let root = std::env::temp_dir().join(format!("arcov-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = map_dir(&root, def.id);
+        assert!(fetch_map(def, &fake, &root, false).unwrap());
+        assert!(!fetch_map(def, &fake, &root, false).unwrap());
+        std::fs::remove_file(dir.join("reference.png")).unwrap();
+        assert!(fetch_map(def, &fake, &root, false).unwrap());
+        assert!(dir.join("reference.png").exists());
+        std::fs::remove_file(dir.join("markers.json")).unwrap();
+        assert!(fetch_map(def, &fake, &root, false).unwrap());
+        std::fs::write(dir.join("meta.json"), "{ not json").unwrap();
+        assert!(fetch_map(def, &fake, &root, false).unwrap());
+        assert!(!fetch_map(def, &fake, &root, false).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelled_download_fetches_nothing() {
+        let root = std::env::temp_dir().join(format!("arcov-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = AllMaps { fail_id: "none" };
+        let stats = fetch_all_cancellable(
+            &root,
+            &src,
+            false,
+            &AtomicBool::new(true),
+            &mut |_, _, _| panic!("no progress when cancelled"),
+        );
+        assert!(!stats.changed());
+        assert_eq!(stats.maps_updated + stats.maps_failed, 0);
+        assert!(!root.exists());
     }
 
     #[test]

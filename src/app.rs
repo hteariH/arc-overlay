@@ -20,7 +20,11 @@ use anyhow::Context;
 use std::{
     collections::HashMap,
     path::Path,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -105,19 +109,28 @@ enum DownloadMsg {
     Done(fetch::FetchAllStats),
 }
 
+struct Download {
+    rx: mpsc::Receiver<DownloadMsg>,
+    /// Set on exit so the thread stops before starting another map.
+    cancel: Arc<AtomicBool>,
+}
+
 /// Starts `fetch_all` on a background thread; messages arrive on the returned receiver.
-fn start_download(data: &Path) -> mpsc::Receiver<DownloadMsg> {
+fn start_download(data: &Path) -> Download {
     let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
     let data = data.to_path_buf();
     let spawned = std::thread::Builder::new()
         .name("data-download".into())
         .spawn({
             let tx = tx.clone();
+            let cancel = cancel.clone();
             move || {
                 let src = HttpTileSource::new();
-                let stats = fetch::fetch_all(&data, &src, false, &mut |id, i, n| {
-                    let _ = tx.send(DownloadMsg::Progress(id.to_string(), i, n));
-                });
+                let stats =
+                    fetch::fetch_all_cancellable(&data, &src, false, &cancel, &mut |id, i, n| {
+                        let _ = tx.send(DownloadMsg::Progress(id.to_string(), i, n));
+                    });
                 let _ = tx.send(DownloadMsg::Done(stats));
             }
         });
@@ -125,15 +138,26 @@ fn start_download(data: &Path) -> mpsc::Receiver<DownloadMsg> {
         log::error!("cannot start the download thread: {e}");
         // Dropping `tx` here disconnects the receiver, which the main loop treats as a failure.
     }
-    rx
+    Download { rx, cancel }
 }
 
 /// Tooltip text once a download finished without anything new.
 fn download_tooltip(stats: &fetch::FetchAllStats, total_maps: usize) -> &'static str {
     if stats.maps_failed >= total_maps {
         "arc-overlay \u{2014} data update failed (see log)"
+    } else if stats.maps_failed > 0 || stats.icons.failed > 0 {
+        "arc-overlay \u{2014} map data update incomplete (see log)"
     } else {
         "arc-overlay \u{2014} map data is up to date"
+    }
+}
+
+/// Tooltip while a download step runs.
+fn progress_tooltip(id: &str, i: usize, n: usize) -> String {
+    if id == "icons" {
+        "arc-overlay \u{2014} downloading icons".to_string()
+    } else {
+        format!("arc-overlay \u{2014} downloading {id} ({i}/{n})")
     }
 }
 
@@ -145,6 +169,21 @@ fn load_map(root: &Path, id: &str) -> anyhow::Result<(Vec<markers::Marker>, Coor
     let meta: MapMeta = serde_json::from_str(&meta_json)
         .with_context(|| format!("parsing {}", meta_path.display()))?;
     let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
+    // An interrupted update can leave a new reference.png next to an old meta.json.
+    let ref_path = dir.join("reference.png");
+    let dims = image::ImageReader::open(&ref_path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r.into_dimensions().map_err(anyhow::Error::from))
+        .with_context(|| format!("reading {}", ref_path.display()))?;
+    anyhow::ensure!(
+        dims == (meta.width, meta.height),
+        "{id}: meta.json says {}x{} but reference.png is {}x{} (interrupted update?)",
+        meta.width,
+        meta.height,
+        dims.0,
+        dims.1
+    );
     Ok((
         markers::load_markers(&dir.join("markers.json"))?,
         def.coord_map(meta.tile_px),
@@ -164,7 +203,11 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut detector = match Detector::load(&data) {
         Ok(d) => d,
         Err(e) => {
-            log::warn!("{e:#}; starting without map data and downloading it now");
+            log::debug!("{e:#}");
+            log::warn!(
+                "no map data in {}; starting without it and downloading it now",
+                data.display()
+            );
             auto_download = true;
             Detector::empty()
         }
@@ -192,7 +235,13 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let (w, h) = overlay.size();
     let regions = scale_regions(&cfg.regions, w as f64, h as f64);
     let hotkeys = Hotkeys::register(&cfg)?;
-    let mut capturer: Option<Capturer> = Some(Capturer::start_primary()?);
+    // Without maps nothing can be detected, so don't capture the screen at all.
+    let has_maps = !detector.loaded_maps().is_empty();
+    let mut capturer: Option<Capturer> = if has_maps {
+        Some(Capturer::start_primary()?)
+    } else {
+        None
+    };
     let mut last_restart: Option<Instant> = None;
     let mut last_stale_restart: Option<Instant> = None;
     let text = Text::load();
@@ -233,13 +282,16 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         .collect();
     log::info!("map keys: {:?}", cfg.map_keys);
     if !vks.is_empty() {
-        match overlay.register_raw_keyboard(&vks) {
-            Ok(()) => log::info!("raw input keyboard registered ({} keys)", vks.len()),
+        match overlay.register_raw_input(&vks) {
+            Ok((kb, mouse)) => log::info!(
+                "raw input registered: keyboard={kb} mouse={mouse} ({} keys)",
+                vks.len()
+            ),
             Err(e) => log::warn!("raw input unavailable: {e:#} (map key trigger disabled)"),
         }
     }
     let mut tip_map: Option<&'static str> = None;
-    let mut download: Option<mpsc::Receiver<DownloadMsg>> = None;
+    let mut download: Option<Download> = None;
     let mut relaunch = false;
     if auto_download {
         download = Some(start_download(&data));
@@ -305,15 +357,13 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         if exit {
             break;
         }
-        if let Some(rx) = &download {
+        if let Some(dl) = &download {
             let mut finished = None;
             loop {
-                match rx.try_recv() {
+                match dl.rx.try_recv() {
                     Ok(DownloadMsg::Progress(id, i, n)) => {
                         if let Some(t) = &tray {
-                            t.set_tooltip(&format!(
-                                "arc-overlay \u{2014} downloading {id} ({i}/{n})"
-                            ));
+                            t.set_tooltip(&progress_tooltip(&id, i, n));
                         }
                     }
                     Ok(DownloadMsg::Done(stats)) => {
@@ -355,7 +405,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         }
         let now = Instant::now();
         let closed = capturer.as_ref().is_none_or(Capturer::is_closed);
-        if should_attempt_restart(closed, last_restart, now) {
+        if should_attempt_restart(closed && has_maps, last_restart, now) {
             // Drop the closed capturer (joining its capture thread via Drop) before restarting.
             capturer = None;
             last_restart = Some(now);
@@ -382,7 +432,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             }
             next = now;
         }
-        if shown && Instant::now() >= next {
+        if shown && has_maps && Instant::now() >= next {
             let open_before = view.is_some() || hint.is_some();
             let mut grabbed = capturer
                 .as_ref()
@@ -462,7 +512,8 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             next = Instant::now() + Duration::from_millis(interval);
         }
         let shown_map = view.as_ref().map(|v| v.map_id);
-        if shown_map != tip_map {
+        // Keep the download progress / result tooltip visible while a download runs.
+        if shown_map != tip_map && download.is_none() {
             tip_map = shown_map;
             if let Some(t) = &tray {
                 t.set_tooltip(&match shown_map {
@@ -504,6 +555,9 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    if let Some(dl) = &download {
+        dl.cancel.store(true, Ordering::Relaxed);
+    }
     cfg.show = sel.to_show();
     if let Err(e) = cfg.save(&cfg_path) {
         log::warn!("cannot save {}: {e:#}", cfg_path.display());
@@ -515,26 +569,70 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         drop(tray);
         drop(hotkeys);
         drop(capturer);
-        relaunch_self(exe_dir);
+        relaunch_self(exe_dir).map_err(|e| {
+            anyhow::anyhow!("map data was updated but arc-overlay could not restart itself: {e:#}")
+        })?;
     }
     Ok(())
 }
 
-fn relaunch_self(exe_dir: &Path) {
-    match std::env::current_exe() {
-        Ok(exe) => match std::process::Command::new(&exe)
-            .current_dir(exe_dir)
-            .spawn()
-        {
-            Ok(child) => log::info!("relaunched {} (pid {})", exe.display(), child.id()),
-            Err(e) => log::error!("cannot relaunch {}: {e}", exe.display()),
-        },
-        Err(e) => log::error!("cannot relaunch: current_exe: {e}"),
-    }
+fn relaunch_self(exe_dir: &Path) -> anyhow::Result<()> {
+    let exe = std::env::current_exe().context("current_exe")?;
+    let child = std::process::Command::new(&exe)
+        .current_dir(exe_dir)
+        .spawn()
+        .with_context(|| format!("starting {}", exe.display()))?;
+    log::info!("relaunched {} (pid {})", exe.display(), child.id());
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn load_map_rejects_meta_reference_size_mismatch() {
+        let root = std::env::temp_dir().join(format!("arcov-loadmap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = map_dir(&root, "dam");
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbImage::new(4, 4)
+            .save(dir.join("reference.png"))
+            .unwrap();
+        let meta = MapMeta {
+            map_id: "dam".into(),
+            tile_px: 4.0,
+            width: 8,
+            height: 8,
+            fetched_at_unix: 0,
+        };
+        std::fs::write(dir.join("meta.json"), serde_json::to_string(&meta).unwrap()).unwrap();
+        let err = load_map(&root, "dam").unwrap_err();
+        assert!(format!("{err:#}").contains("interrupted update"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn download_tooltips() {
+        let stats = |maps_failed, icons_failed| fetch::FetchAllStats {
+            maps_updated: 0,
+            maps_skipped: 7 - maps_failed,
+            maps_failed,
+            icons: fetch::IconStats {
+                downloaded: 0,
+                skipped: 0,
+                failed: icons_failed,
+            },
+        };
+        assert!(download_tooltip(&stats(0, 0), 7).ends_with("up to date"));
+        assert!(download_tooltip(&stats(2, 0), 7).contains("incomplete"));
+        assert!(download_tooltip(&stats(0, 3), 7).contains("incomplete"));
+        assert!(download_tooltip(&stats(7, 0), 7).contains("failed"));
+        assert_eq!(
+            progress_tooltip("icons", 7, 7),
+            "arc-overlay \u{2014} downloading icons"
+        );
+        assert!(progress_tooltip("dam", 1, 7).ends_with("dam (1/7)"));
+    }
+
     #[test]
     fn stale_restart_is_throttled_harder_while_closed() {
         let t0 = Instant::now();

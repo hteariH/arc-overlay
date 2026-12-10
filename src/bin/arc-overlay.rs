@@ -52,6 +52,8 @@ fn main() {
         p.exists()
     });
     let log_path = base.join("arc-overlay.log");
+    // Keep the previous run's log (also the one from before a relaunch).
+    let _ = std::fs::rename(&log_path, base.join("arc-overlay.log.prev"));
     let log_ok = match std::fs::File::create(&log_path) {
         Ok(f) => {
             simplelog::WriteLogger::init(log::LevelFilter::Info, Default::default(), f).is_ok()
