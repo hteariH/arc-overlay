@@ -6,6 +6,7 @@ use crate::{
     catalog::{EntryId, Legend},
     config::Hotkeys,
     hotkeys::Action,
+    mapkeys,
     selection::Selection,
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
@@ -21,6 +22,8 @@ pub enum TrayAction {
     ToggleCategory(String),
     SetEntry(EntryId, bool),
     SetAll(String, bool),
+    /// Canonical map-key name (see `mapkeys::PRESETS`) switched on or off.
+    SetMapKey(String, bool),
     UpdateData,
     OpenDataFolder,
     Exit,
@@ -45,6 +48,7 @@ pub fn menu_id(a: &TrayAction) -> String {
         TrayAction::SetEntry(id, _) => format!("entry:{id}"),
         TrayAction::SetAll(c, true) => format!("all:{c}"),
         TrayAction::SetAll(c, false) => format!("none:{c}"),
+        TrayAction::SetMapKey(k, _) => format!("mapkey:{k}"),
         TrayAction::UpdateData => "update-data".into(),
         TrayAction::OpenDataFolder => "open-data".into(),
         TrayAction::Exit => "exit".into(),
@@ -65,6 +69,7 @@ pub fn parse_menu_id(id: &str, checked: bool) -> Option<TrayAction> {
                 "cat" => TrayAction::ToggleCategory(rest.to_string()),
                 "all" => TrayAction::SetAll(rest.to_string(), true),
                 "none" => TrayAction::SetAll(rest.to_string(), false),
+                "mapkey" => TrayAction::SetMapKey(rest.to_string(), checked),
                 "entry" => TrayAction::SetEntry(rest.parse().ok()?, checked),
                 _ => return None,
             }
@@ -147,6 +152,7 @@ impl Tray {
         sel: &Selection,
         debug: bool,
         hotkeys: &Hotkeys,
+        map_keys: &[String],
     ) -> anyhow::Result<Tray> {
         let mut checks: Vec<(String, CheckMenuItem)> = Vec::new();
         let mut check = |id: String, text: String, on: bool| -> CheckMenuItem {
@@ -189,6 +195,16 @@ impl Tray {
             menu.append(&sub)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
+        let keys = Submenu::new("Map key", true);
+        for (canonical, text) in mapkeys::PRESETS {
+            let item = check(
+                menu_id(&TrayAction::SetMapKey(canonical.into(), false)),
+                text.to_string(),
+                mapkeys::has_key(map_keys, canonical),
+            );
+            keys.append(&item)?;
+        }
+        menu.append(&keys)?;
         let dbg = check(
             menu_id(&TrayAction::ToggleDebug),
             label("Debug info", Some(&hotkeys.debug)),
@@ -249,13 +265,14 @@ impl Tray {
     }
 
     /// Set every check mark from the current state.
-    pub fn sync(&self, sel: &Selection, debug: bool) {
+    pub fn sync(&self, sel: &Selection, debug: bool, map_keys: &[String]) {
         for (id, item) in &self.checks {
             let on = match parse_menu_id(id, false) {
                 Some(TrayAction::ToggleOverlay) => sel.overlay(),
                 Some(TrayAction::ToggleDebug) => debug,
                 Some(TrayAction::ToggleCategory(c)) => sel.category_on(&c),
                 Some(TrayAction::SetEntry(e, _)) => sel.entry_on(e),
+                Some(TrayAction::SetMapKey(k, _)) => mapkeys::has_key(map_keys, &k),
                 _ => continue,
             };
             if item.is_checked() != on {
@@ -292,6 +309,7 @@ mod tests {
             TrayAction::ToggleCategory("arc".into()),
             TrayAction::SetAll("containers".into(), true),
             TrayAction::SetAll("containers".into(), false),
+            TrayAction::SetMapKey("Mouse4".into(), false),
             TrayAction::UpdateData,
             TrayAction::OpenDataFolder,
             TrayAction::Exit,
@@ -305,6 +323,14 @@ mod tests {
         assert_eq!(
             parse_menu_id(&menu_id(&TrayAction::SetEntry(17, false)), false),
             Some(TrayAction::SetEntry(17, false))
+        );
+        assert_eq!(
+            parse_menu_id("mapkey:Mouse5", true),
+            Some(TrayAction::SetMapKey("Mouse5".into(), true))
+        );
+        assert_eq!(
+            menu_id(&TrayAction::SetMapKey("M".into(), true)),
+            "mapkey:M"
         );
         assert_eq!(parse_menu_id("entry:x", true), None);
         assert_eq!(parse_menu_id("bogus", true), None);

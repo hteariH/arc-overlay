@@ -44,6 +44,38 @@ pub fn parse_key(name: &str) -> Option<u16> {
     None
 }
 
+/// Map-key choices offered in the tray: (canonical name written to config, menu label).
+pub const PRESETS: [(&str, &str); 3] = [
+    ("M", "M"),
+    ("Mouse4", "Mouse back (Mouse4)"),
+    ("Mouse5", "Mouse forward (Mouse5)"),
+];
+
+/// Whether `keys` contains `canonical` (compared by virtual-key code, so aliases count).
+pub fn has_key(keys: &[String], canonical: &str) -> bool {
+    let Some(vk) = parse_key(canonical) else {
+        return false;
+    };
+    keys.iter().any(|k| parse_key(k) == Some(vk))
+}
+
+/// `keys` with `canonical` switched on or off. Off removes every alias of that key; on appends
+/// the canonical name unless already present. Other entries (even unparseable ones) are kept.
+pub fn toggle_key(keys: &[String], canonical: &str, on: bool) -> Vec<String> {
+    let Some(vk) = parse_key(canonical) else {
+        return keys.to_vec();
+    };
+    let mut out: Vec<String> = keys
+        .iter()
+        .filter(|k| on || parse_key(k) != Some(vk))
+        .cloned()
+        .collect();
+    if on && !has_key(&out, canonical) {
+        out.push(canonical.to_string());
+    }
+    out
+}
+
 /// Whether the detector may run feature matching without the tab template matching: only while
 /// a key burst is active or a map is already shown (tracking is cheap), and only if enabled.
 pub fn blind_allowed(enabled: bool, burst_active: bool, map_shown: bool) -> bool {
@@ -75,6 +107,11 @@ impl KeyState {
             }
             _ => false,
         }
+    }
+
+    /// Forgets the down state of every key not in `keep`.
+    pub fn retain(&mut self, keep: &[u16]) {
+        self.down.retain(|k| keep.contains(k));
     }
 }
 
@@ -125,6 +162,51 @@ mod tests {
         assert_eq!(parse_key("mouse3"), None);
         assert!(is_mouse_vk(0x05) && is_mouse_vk(0x06));
         assert!(!is_mouse_vk(0x4D) && !is_mouse_vk(0x07));
+    }
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn toggle_adds_canonical_once() {
+        assert_eq!(toggle_key(&v(&["M"]), "Mouse4", true), v(&["M", "Mouse4"]));
+        assert_eq!(toggle_key(&v(&[]), "M", true), v(&["M"]));
+        assert_eq!(toggle_key(&v(&["m"]), "M", true), v(&["m"]));
+        assert_eq!(
+            toggle_key(&v(&["MouseBack"]), "Mouse4", true),
+            v(&["MouseBack"])
+        );
+    }
+
+    #[test]
+    fn toggle_removes_all_aliases_and_keeps_others() {
+        assert_eq!(
+            toggle_key(&v(&["F9", "mouseback", "M", "XButton1"]), "Mouse4", false),
+            v(&["F9", "M"])
+        );
+        assert_eq!(toggle_key(&v(&["M"]), "M", false), v(&[]));
+        assert_eq!(toggle_key(&v(&["bogus", "M"]), "M", false), v(&["bogus"]));
+        assert_eq!(toggle_key(&v(&["bogus"]), "Mouse5", false), v(&["bogus"]));
+    }
+
+    #[test]
+    fn has_key_by_vk() {
+        assert!(has_key(&v(&["mouseback"]), "Mouse4"));
+        assert!(has_key(&v(&["m"]), "M"));
+        assert!(!has_key(&v(&["M"]), "Mouse5"));
+        assert!(!has_key(&v(&[]), "M"));
+        assert!(PRESETS.iter().all(|(c, _)| parse_key(c).is_some()));
+    }
+
+    #[test]
+    fn key_state_retain() {
+        let mut k = KeyState::default();
+        k.event(0x4D, true);
+        k.event(0x05, true);
+        k.retain(&[0x4D]);
+        assert!(!k.event(0x4D, true));
+        assert!(k.event(0x05, true));
     }
 
     #[test]
