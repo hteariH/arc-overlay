@@ -101,8 +101,8 @@ fn cache_is_fresh(dir: &Path) -> bool {
         return false;
     };
     now().saturating_sub(m.fetched_at_unix) < 24 * 3600
-        && dir.join("reference.png").is_file()
         && dir.join("markers.json").is_file()
+        && image::image_dimensions(dir.join("reference.png")).ok() == Some((m.width, m.height))
 }
 
 pub fn fetch_map(
