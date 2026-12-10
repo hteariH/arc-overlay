@@ -923,3 +923,30 @@ git add Cargo.toml Cargo.lock src/tray.rs src/lib.rs src/app.rs src/overlay.rs R
 git commit -m "feat: tray icon with MetaForge-style filter menu, open data folder and exit"
 ```
 (`src/overlay.rs` only if `pump()` had to change.)
+
+---
+
+### Task 7: Map key trigger and blind detection
+
+Spec section: "Map-open detection: key trigger and blind matching".
+
+**Files:**
+- Modify: `src/config.rs`, `src/detector.rs`, `src/overlay.rs`, `src/app.rs`, `Cargo.toml` (windows feature `Win32_UI_Input` and, if needed, `Win32_UI_Input_KeyboardAndMouse`), `Cargo.lock`, `README.md`, `CHANGELOG.md`
+- Create: `src/mapkeys.rs` (key-name parsing + burst timing, pure and testable); register in `src/lib.rs`
+
+**Interfaces:**
+- Config: `pub blind_detect: bool` (default `true`), `pub map_keys: Vec<String>` (default `vec!["M".into()]`), `detect_interval_ms_closed` default `1000`. All `#[serde(default)]`-compatible: an old config.toml without these fields loads.
+- `mapkeys::parse_key(name: &str) -> Option<u16>` (virtual-key code; `A`–`Z`, `0`–`9`, `F1`–`F24`, `Tab`, `Escape`/`Esc`, `Space`; case-insensitive, trimmed).
+- `mapkeys::Burst` — `fn trigger(&mut self, now: Instant)`, `fn active(&self, now: Instant) -> bool` (true for 2 s after the last trigger), `pub const BURST: Duration = 2 s`, `pub const BURST_MIN_INTERVAL_MS: u64 = 150`.
+- `Detector::detect(&mut self, screen, regions_px, blind: bool) -> Detection`: tab matches → unchanged behaviour (Found/Unknown). Tab doesn't match → if `!blind` return `Closed` (old behaviour); else run the same scan; Found → `Found`, nothing → `Closed` (never `Unknown`). `last` handling as today.
+- Overlay: `Overlay::register_raw_keyboard(&self) -> anyhow::Result<()>` (RAWINPUTDEVICE usage page 1 / usage 6, `RIDEV_INPUTSINK`, target = overlay hwnd); wndproc handles `WM_INPUT`: `GetRawInputData` → keyboard key-down (`WM_KEYDOWN`/`WM_SYSKEYDOWN` in `RAWKEYBOARD.Message`) whose `VKey` is in the configured set → set a process-wide flag. Expose `Overlay::take_key_trigger(&self) -> bool` (swap the flag false). The configured VK set is stored before registration (e.g. a `static` `OnceLock<Vec<u16>>`/`Mutex` set by `register_raw_keyboard(vks: &[u16])` — implementer's choice, keep it simple). Always call `DefWindowProcW` for `WM_INPUT` (required for cleanup). Never consume or alter input.
+- App: parse `cfg.map_keys` (warn per unknown name); if any valid, register (warn on error). Each loop: `if overlay.take_key_trigger() { burst.trigger(now); next = now; }`. Interval selection: if `burst.active(now)` and no map is shown → `max(cfg.detect_interval_ms_open, BURST_MIN_INTERVAL_MS)`; otherwise the existing logic. Pass `cfg.blind_detect` to `detect`.
+
+- [ ] **Step 1: Failing tests**
+  - `mapkeys`: `parse_key("m") == Some(0x4D)`, `parse_key(" F12 ") == Some(0x7B)`, `parse_key("esc") == Some(0x1B)`, `parse_key("tab") == Some(0x09)`, `parse_key("5") == Some(0x35)`, `parse_key("space") == Some(0x20)`, `parse_key("F25") == None`, `parse_key("ctrl+M") == None`, `parse_key("") == None`; `Burst` inactive by default, active right after `trigger(t)`, active at `t + 1.9 s`, inactive at `t + 2.1 s`, re-trigger extends.
+  - `detector`: on a closed-map image (a fixture with the tab area blanked to black — make it in the test by painting the tab rect of `dam_mid.png` black) `detect(.., blind=false) == Closed` and `detect(.., blind=true)` is `Found` for map `dam`; on a pure-noise / black 1920×1080 image `detect(.., blind=true) == Closed`. Data-dependent tests use the existing `skip_without_data()`-style guard used in this module/tests.
+  - `config`: an old TOML without `blind_detect`/`map_keys` deserializes with `blind_detect == true`, `map_keys == ["M"]`.
+- [ ] **Step 2: Run** → compile errors.
+- [ ] **Step 3: Implement** as in Interfaces. Update existing `detect` call sites (app, tests, examples, bins).
+- [ ] **Step 4: Verify** full `cargo test --release`, clippy `-D warnings --locked`, fmt; smoke run the exe from the repo root for a few seconds: log shows raw-input registration OK (add an `info!` line `map keys: [...]`), no warnings; kill it. README: "How it works" — map is recognised by matching even without the tab; pressing the map key (default M, `map_keys` in config) makes it appear immediately; config table rows for `blind_detect`, `map_keys`, new closed interval. CHANGELOG Unreleased: entry.
+- [ ] **Step 5: Commit** `feat: map key trigger (raw input) and tab-independent map detection`

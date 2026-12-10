@@ -116,6 +116,26 @@ anchor-adjusted position) instead of drawing glyph paths. Credit, hint and debug
 Panels/viewport clipping in `project::visible` unchanged; it now returns the entry id instead of
 a group index.
 
+## Map-open detection: key trigger and blind matching (added 2026-12-10)
+
+The "MAP" tab template (`assets/map_tab.png`) is English-only and tied to 16:9 / SDR. To stop
+depending on it:
+
+- **Map found = map open.** When the tab template does not match, the detector still runs
+  feature matching ("blind" detect). `Found` → open; nothing found → `Closed` (no
+  "not recognised" hint — that hint is only shown when the tab matched). When the tab matches,
+  behaviour is unchanged.
+- **Closed cadence:** `detect_interval_ms_closed` default becomes 1000 ms (blind detect costs
+  a full acquire, ~55 ms on half the cores). New `blind_detect: bool` (default `true`); `false`
+  restores tab-only behaviour (`Closed` without matching) for users who want minimum CPU.
+- **Key trigger:** `map_keys: Vec<String>` (default `["M"]`; empty disables). The overlay window
+  registers for keyboard Raw Input with `RIDEV_INPUTSINK` (passive: never consumes or blocks
+  keys; the game still gets them). A key-down of any listed key starts a burst: detect now and
+  every `max(detect_interval_ms_open, 150)` ms for 2 s, so the map is caught as soon as it
+  is drawn. Key names: `A`–`Z`, `0`–`9`, `F1`–`F24`, `Tab`, `Escape`, `Space` (case-insensitive);
+  unknown names are logged and ignored.
+- Raw Input registration failure → `warn!`, detection works without the trigger.
+
 ## Components
 
 | Unit | Responsibility | Depends on |
