@@ -7,14 +7,26 @@ pub const BURST: Duration = Duration::from_secs(2);
 /// Lower bound for the burst cadence, whatever `detect_interval_ms_open` says.
 pub const BURST_MIN_INTERVAL_MS: u64 = 150;
 
+/// Virtual-key codes of the mouse side buttons (Mouse4 = back, Mouse5 = forward).
+pub const VK_XBUTTON1: u16 = 0x05;
+pub const VK_XBUTTON2: u16 = 0x06;
+
+/// Whether `vk` is a mouse button rather than a keyboard key.
+pub fn is_mouse_vk(vk: u16) -> bool {
+    vk == VK_XBUTTON1 || vk == VK_XBUTTON2
+}
+
 /// Virtual-key code for a key name: `A`-`Z`, `0`-`9`, `F1`-`F24`, `Tab`, `Escape`/`Esc`,
-/// `Space` (case-insensitive, surrounding whitespace ignored).
+/// `Space`, `Mouse4`/`MouseBack`/`XButton1`, `Mouse5`/`MouseForward`/`XButton2`
+/// (case-insensitive, surrounding whitespace ignored).
 pub fn parse_key(name: &str) -> Option<u16> {
     let n = name.trim().to_ascii_uppercase();
     match n.as_str() {
         "TAB" => return Some(0x09),
         "ESCAPE" | "ESC" => return Some(0x1B),
         "SPACE" => return Some(0x20),
+        "MOUSE4" | "MOUSEBACK" | "XBUTTON1" => return Some(VK_XBUTTON1),
+        "MOUSE5" | "MOUSEFORWARD" | "XBUTTON2" => return Some(VK_XBUTTON2),
         _ => {}
     }
     let b = n.as_bytes();
@@ -100,6 +112,19 @@ mod tests {
         assert_eq!(parse_key("F0"), None);
         assert_eq!(parse_key("ctrl+M"), None);
         assert_eq!(parse_key(""), None);
+    }
+
+    #[test]
+    fn parses_mouse_buttons() {
+        for n in ["mouse4", "Mouse4", " MouseBack ", "xbutton1"] {
+            assert_eq!(parse_key(n), Some(0x05), "{n}");
+        }
+        for n in ["MOUSE5", "mouseforward", "XButton2"] {
+            assert_eq!(parse_key(n), Some(0x06), "{n}");
+        }
+        assert_eq!(parse_key("mouse3"), None);
+        assert!(is_mouse_vk(0x05) && is_mouse_vk(0x06));
+        assert!(!is_mouse_vk(0x4D) && !is_mouse_vk(0x07));
     }
 
     #[test]

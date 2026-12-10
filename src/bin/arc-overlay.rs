@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Release builds have no console, so fatal errors are also shown in a message box.
 fn show_error(text: &str) {
@@ -31,18 +31,29 @@ fn fatal(msg: &str, log_path: &Path, log_ok: bool) -> ! {
     std::process::exit(1);
 }
 
+/// The exe's directory, unless it has no `data/` and the current directory does (development
+/// via `cargo run`).
+fn pick_base(exe_dir: &Path, cwd: Option<&Path>, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    match cwd {
+        Some(cwd) if !exists(&exe_dir.join("data")) && exists(&cwd.join("data")) => {
+            cwd.to_path_buf()
+        }
+        _ => exe_dir.to_path_buf(),
+    }
+}
+
 fn main() {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+        .unwrap_or_else(|| PathBuf::from("."));
     // During development (cargo run) use the repo root so data/ and config.toml are found.
-    let base = if exe_dir.join("data").exists() {
-        exe_dir
-    } else {
-        std::env::current_dir().unwrap_or(exe_dir)
-    };
+    let base = pick_base(&exe_dir, std::env::current_dir().ok().as_deref(), |p| {
+        p.exists()
+    });
     let log_path = base.join("arc-overlay.log");
+    // Keep the previous run's log (also the one from before a relaunch).
+    let _ = std::fs::rename(&log_path, base.join("arc-overlay.log.prev"));
     let log_ok = match std::fs::File::create(&log_path) {
         Ok(f) => {
             simplelog::WriteLogger::init(log::LevelFilter::Info, Default::default(), f).is_ok()
@@ -87,5 +98,28 @@ fn main() {
             &log_path,
             log_ok,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_dir_selection() {
+        let exe = Path::new("/app");
+        let cwd = Path::new("/repo");
+        let has =
+            |set: &'static [&'static str]| move |p: &Path| set.iter().any(|s| p == Path::new(s));
+        // exe has data: exe dir, whatever the cwd has
+        assert_eq!(
+            pick_base(exe, Some(cwd), has(&["/app/data", "/repo/data"])),
+            exe
+        );
+        // exe lacks data, cwd has it: development, use cwd
+        assert_eq!(pick_base(exe, Some(cwd), has(&["/repo/data"])), cwd);
+        // neither: exe dir (first run downloads there)
+        assert_eq!(pick_base(exe, Some(cwd), has(&[])), exe);
+        assert_eq!(pick_base(exe, None, has(&[])), exe);
     }
 }

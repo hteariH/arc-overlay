@@ -11,13 +11,14 @@ use windows::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             Input::{
                 GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
-                RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+                RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
-                IsWindow, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassW,
-                SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow,
-                TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+                IsWindow, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RI_MOUSE_BUTTON_4_DOWN,
+                RI_MOUSE_BUTTON_5_DOWN, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
+                SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
+                ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
                 WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
                 WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -32,13 +33,26 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// Virtual keys that raise `KEY_TRIGGER` (set by `register_raw_keyboard`).
+/// Virtual keys that raise `KEY_TRIGGER` (set by `register_raw_input`).
 static MAP_VKS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 static KEY_STATE: Mutex<crate::mapkeys::KeyState> = Mutex::new(crate::mapkeys::KeyState::new());
 static KEY_TRIGGER: AtomicBool = AtomicBool::new(false);
 
+/// Side buttons pressed according to a `RAWMOUSE` `usButtonFlags` value.
+fn mouse_vks(flags: u32) -> impl Iterator<Item = u16> {
+    [
+        (RI_MOUSE_BUTTON_4_DOWN, crate::mapkeys::VK_XBUTTON1),
+        (RI_MOUSE_BUTTON_5_DOWN, crate::mapkeys::VK_XBUTTON2),
+    ]
+    .into_iter()
+    .filter(move |(flag, _)| flags & flag != 0)
+    .map(|(_, vk)| vk)
+}
+
 /// Reads one `WM_INPUT` packet; sets `KEY_TRIGGER` on a key-down of a configured key.
-/// Never alters or consumes input.
+/// Never alters or consumes input. Once the mouse is registered this runs for every mouse
+/// move (1 kHz+ on gaming mice); the `GetRawInputData` call per packet is cheap and accepted,
+/// as no cheaper API exists for sink devices.
 unsafe fn handle_raw_input(l: LPARAM) {
     unsafe {
         let hri = HRAWINPUT(l.0 as *mut core::ffi::c_void);
@@ -57,6 +71,16 @@ unsafe fn handle_raw_input(l: LPARAM) {
             return;
         }
         let raw = &*(buf.as_ptr() as *const RAWINPUT);
+        if raw.header.dwType == RIM_TYPEMOUSE.0 {
+            let flags = u32::from(raw.data.mouse.Anonymous.Anonymous.usButtonFlags);
+            // Mouse buttons do not auto-repeat, so every down is a trigger.
+            for vk in mouse_vks(flags) {
+                if MAP_VKS.lock().is_ok_and(|v| v.contains(&vk)) {
+                    KEY_TRIGGER.store(true, Ordering::Relaxed);
+                }
+            }
+            return;
+        }
         if raw.header.dwType != RIM_TYPEKEYBOARD.0 {
             return;
         }
@@ -248,22 +272,42 @@ impl Overlay {
         unsafe { SetWindowDisplayAffinity(self.hwnd, mode) }
     }
 
-    /// Passively listens (RIDEV_INPUTSINK: works unfocused, never consumes keys) for key-downs
-    /// of `vks`; poll with `take_key_trigger`.
-    pub fn register_raw_keyboard(&self, vks: &[u16]) -> anyhow::Result<()> {
+    /// Passively listens (RIDEV_INPUTSINK: works unfocused, never consumes input) for key-downs
+    /// of `vks`; poll with `take_key_trigger`. The mouse is only registered when `vks` contains
+    /// a mouse button (Mouse4/Mouse5), the keyboard only when it contains a keyboard key.
+    /// Returns which devices were registered as `(keyboard, mouse)`.
+    pub fn register_raw_input(&self, vks: &[u16]) -> anyhow::Result<(bool, bool)> {
         if let Ok(mut v) = MAP_VKS.lock() {
             *v = vks.to_vec();
         }
-        let dev = [RAWINPUTDEVICE {
-            usUsagePage: 1,
-            usUsage: 6,
-            dwFlags: RIDEV_INPUTSINK,
-            hwndTarget: self.hwnd,
-        }];
+        let mut dev = Vec::new();
+        if vks.iter().any(|&k| !crate::mapkeys::is_mouse_vk(k)) {
+            dev.push(RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 6,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: self.hwnd,
+            });
+        }
+        if vks.iter().any(|&k| crate::mapkeys::is_mouse_vk(k)) {
+            dev.push(RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 2,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: self.hwnd,
+            });
+        }
+        let kinds = (
+            dev.iter().any(|d| d.usUsage == 6),
+            dev.iter().any(|d| d.usUsage == 2),
+        );
+        if dev.is_empty() {
+            return Ok(kinds);
+        }
         unsafe {
             RegisterRawInputDevices(&dev, std::mem::size_of::<RAWINPUTDEVICE>() as u32)?;
         }
-        Ok(())
+        Ok(kinds)
     }
 
     /// True once per configured key press since the last call.
@@ -301,6 +345,25 @@ impl Drop for Overlay {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn decodes_mouse_side_buttons() {
+        use super::{RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN, mouse_vks};
+        assert_eq!(mouse_vks(0).count(), 0);
+        assert_eq!(mouse_vks(0x0001).count(), 0); // left button down
+        assert_eq!(
+            mouse_vks(RI_MOUSE_BUTTON_4_DOWN).collect::<Vec<_>>(),
+            [0x05]
+        );
+        assert_eq!(
+            mouse_vks(RI_MOUSE_BUTTON_5_DOWN).collect::<Vec<_>>(),
+            [0x06]
+        );
+        assert_eq!(
+            mouse_vks(RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN).collect::<Vec<_>>(),
+            [0x05, 0x06]
+        );
+    }
+
     #[test]
     fn swaps_channels() {
         let mut b = [1, 2, 3, 4, 5, 6, 7, 8];

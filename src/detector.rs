@@ -63,6 +63,8 @@ pub struct Detector {
     gate: LearnGate,
     heal: SelfHeal,
     learned_this_run: bool,
+    /// Built by `empty()`: no map data at all, `detect` is always `Closed`.
+    no_data: bool,
 }
 
 impl Detector {
@@ -76,6 +78,15 @@ impl Detector {
             gate: LearnGate::default(),
             heal: SelfHeal::default(),
             learned_this_run: false,
+            no_data: false,
+        }
+    }
+
+    /// A detector without any map (first run before the data download): always `Closed`.
+    pub fn empty() -> Detector {
+        Detector {
+            no_data: true,
+            ..Detector::from_pyramids(Vec::new())
         }
     }
 
@@ -115,6 +126,7 @@ impl Detector {
             gate: LearnGate::default(),
             heal: SelfHeal::default(),
             learned_this_run: false,
+            no_data: false,
         })
     }
 
@@ -182,6 +194,9 @@ impl Detector {
         regions_px: &Regions,
         blind: bool,
     ) -> Detection {
+        if self.no_data {
+            return Detection::Closed;
+        }
         let embedded = is_map_open(screen, &regions_px.tab);
         let learned_only = !embedded
             && self
@@ -278,6 +293,25 @@ mod tests {
             panels: r.panels.iter().map(|p| p.scaled(w, h)).collect(),
         };
         assert_eq!(det.detect(&img, &regions, false), Detection::Unknown);
+    }
+
+    #[test]
+    fn empty_detector_is_always_closed() {
+        let mut det = Detector::empty();
+        assert!(det.loaded_maps().is_empty());
+        let img = image::open("tests/fixtures/dam_mid.png")
+            .unwrap()
+            .to_luma8();
+        let (w, h) = (img.width() as f64, img.height() as f64);
+        let r = Config::default().regions;
+        let regions = Regions {
+            tab: r.tab.scaled(w, h),
+            viewport: r.viewport.scaled(w, h),
+            detect: r.detect.scaled(w, h),
+            panels: r.panels.iter().map(|p| p.scaled(w, h)).collect(),
+        };
+        assert_eq!(det.detect(&img, &regions, false), Detection::Closed);
+        assert_eq!(det.detect(&img, &regions, true), Detection::Closed);
     }
 
     fn dummy_pyramid(n: usize) -> RefPyramid {

@@ -26,25 +26,22 @@ fn main() -> anyhow::Result<()> {
         "--icons cannot be combined with --map/--all (--map and --all already fetch icons)"
     );
     let src = fetch::HttpTileSource::new();
+    if args.iter().any(|a| a == "--all") {
+        fetch::fetch_all(&out, &src, force, &mut |_, _, _| {});
+        return Ok(());
+    }
     if !icons_only {
-        let ids: Vec<&str> = if args.iter().any(|a| a == "--all") {
-            maps::MAPS.iter().map(|m| m.id).collect()
-        } else {
-            let i = args
-                .iter()
-                .position(|a| a == "--map")
-                .ok_or_else(|| anyhow::anyhow!("--map <id>, --all or --icons"))?;
-            vec![
-                args.get(i + 1)
-                    .ok_or_else(|| anyhow::anyhow!("--map needs an id"))?
-                    .as_str(),
-            ]
-        };
-        for id in ids {
-            let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
-            if let Err(e) = fetch::fetch_map(def, &src, &out, force) {
-                log::error!("{id}: {e:#} (existing data kept)");
-            }
+        let i = args
+            .iter()
+            .position(|a| a == "--map")
+            .ok_or_else(|| anyhow::anyhow!("--map <id>, --all or --icons"))?;
+        let id = args
+            .get(i + 1)
+            .ok_or_else(|| anyhow::anyhow!("--map needs an id"))?
+            .as_str();
+        let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
+        if let Err(e) = fetch::fetch_map(def, &src, &out, force) {
+            log::error!("{id}: {e:#} (existing data kept)");
         }
     }
     fetch::fetch_icons(
