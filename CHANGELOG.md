@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-10
 
 - Tray icon with a MetaForge-style menu: per-category submenus with per-subcategory filters
   (All / None), overlay and debug toggles, open data folder, exit.
@@ -18,7 +18,7 @@
 - Removed: custom `[[group]]` tables (colours, glyphs, patterns, hotkeys) are ignored and
   dropped from `config.toml` on the first save. The "Locked" highlight (`behindLockedDoor`) is gone.
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-09 (pre-release v0.1.0-rc.1)
 
 First version.
 
