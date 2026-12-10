@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Tray submenu **Map key**: choose M, Mouse back (Mouse4) and/or Mouse forward (Mouse5) as the
+  map-key trigger. Applied live (Raw Input re-registered, mouse only listened to while a mouse
+  button is selected) and saved in `config.toml`; other `map_keys` entries are kept.
+
 ## 0.2.0 — release candidate (v0.2.0-rc.2, 2026-12-10)
 
 - `map_keys` accepts the mouse side buttons: `Mouse4` (`MouseBack`, `XButton1`) and `Mouse5`

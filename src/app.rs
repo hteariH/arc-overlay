@@ -190,6 +190,30 @@ fn load_map(root: &Path, id: &str) -> anyhow::Result<(Vec<markers::Marker>, Coor
     ))
 }
 
+/// Parses `map_keys` and (re-)registers Raw Input for them; failure only warns.
+fn apply_map_keys(overlay: &Overlay, map_keys: &[String], startup: bool) {
+    let vks: Vec<u16> = map_keys
+        .iter()
+        .filter_map(|n| {
+            let vk = mapkeys::parse_key(n);
+            if vk.is_none() {
+                log::warn!("map_keys: unknown key name {n:?}, ignored");
+            }
+            vk
+        })
+        .collect();
+    if vks.is_empty() && startup {
+        return;
+    }
+    match overlay.register_raw_input(&vks) {
+        Ok((kb, mouse)) => log::info!(
+            "raw input registered: keyboard={kb} mouse={mouse} ({} keys)",
+            vks.len()
+        ),
+        Err(e) => log::warn!("raw input unavailable: {e:#} (map key trigger disabled)"),
+    }
+}
+
 pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let cfg_path = exe_dir.join("config.toml");
     let mut cfg = Config::load_or_create(&cfg_path)?;
@@ -260,7 +284,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut last_ms = 0u128;
     let mut unknown_streak = 0u32;
     // Created on this thread: `overlay.pump()` dispatches the tray window's messages.
-    let tray = match Tray::new(&legend, &sel, debug, &cfg.hotkeys) {
+    let tray = match Tray::new(&legend, &sel, debug, &cfg.hotkeys, &cfg.map_keys) {
         Ok(t) => Some(t),
         Err(e) => {
             log::warn!("tray unavailable: {e:#} (hotkeys still work)");
@@ -269,27 +293,8 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     };
     detector.enable_tab_learning(data.join("map_tab_learned.png"));
     let mut burst = Burst::default();
-    let vks: Vec<u16> = cfg
-        .map_keys
-        .iter()
-        .filter_map(|n| {
-            let vk = mapkeys::parse_key(n);
-            if vk.is_none() {
-                log::warn!("map_keys: unknown key name {n:?}, ignored");
-            }
-            vk
-        })
-        .collect();
     log::info!("map keys: {:?}", cfg.map_keys);
-    if !vks.is_empty() {
-        match overlay.register_raw_input(&vks) {
-            Ok((kb, mouse)) => log::info!(
-                "raw input registered: keyboard={kb} mouse={mouse} ({} keys)",
-                vks.len()
-            ),
-            Err(e) => log::warn!("raw input unavailable: {e:#} (map key trigger disabled)"),
-        }
-    }
+    apply_map_keys(&overlay, &cfg.map_keys, true);
     let mut tip_map: Option<&'static str> = None;
     let mut download: Option<Download> = None;
     let mut relaunch = false;
@@ -322,6 +327,11 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 TrayAction::ToggleCategory(c) => sel.toggle_category(&c),
                 TrayAction::SetEntry(i, on) => sel.set_entry(i, on),
                 TrayAction::SetAll(c, on) => sel.set_all(&c, on),
+                TrayAction::SetMapKey(k, on) => {
+                    cfg.map_keys = mapkeys::toggle_key(&cfg.map_keys, &k, on);
+                    log::info!("map keys: {:?}", cfg.map_keys);
+                    apply_map_keys(&overlay, &cfg.map_keys, false);
+                }
                 TrayAction::UpdateData => {
                     changed = false;
                     if download.is_none() {
@@ -350,7 +360,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 }
             }
             if let Some(t) = &tray {
-                t.sync(&sel, debug);
+                t.sync(&sel, debug, &cfg.map_keys);
             }
             dirty = true;
         }

@@ -37,7 +37,9 @@ from screenshots and streams.
 
 Right-click the tray icon for a MetaForge-style menu: **Overlay** on/off; one submenu per category
 (Containers, Locations, Quests, ARC, Nature, Events) with a **Show <category>** master switch, **All** /
-**None**, and a check mark per subcategory; **Debug info**; **Update map data** (downloads in the background, then restarts the app if
+**None**, and a check mark per subcategory; **Map key** (check **M**, **Mouse back (Mouse4)** and/or
+**Mouse forward (Mouse5)**; applied immediately and saved as `map_keys`; other keys set in
+`config.toml` are kept); **Debug info**; **Update map data** (downloads in the background, then restarts the app if
 anything new arrived); **Open data folder**; **Exit**. Your
 choices are saved in `config.toml` and restored on the next start. Hotkeys (change them in
 `config.toml`) are shown next to the menu entries:
