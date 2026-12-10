@@ -18,9 +18,9 @@ use windows::{
                 IsWindow, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassW,
                 SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow,
                 TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-                WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_INPUT, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
-                WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+                WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -34,6 +34,7 @@ use std::sync::{
 
 /// Virtual keys that raise `KEY_TRIGGER` (set by `register_raw_keyboard`).
 static MAP_VKS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static KEY_STATE: Mutex<crate::mapkeys::KeyState> = Mutex::new(crate::mapkeys::KeyState::new());
 static KEY_TRIGGER: AtomicBool = AtomicBool::new(false);
 
 /// Reads one `WM_INPUT` packet; sets `KEY_TRIGGER` on a key-down of a configured key.
@@ -60,8 +61,11 @@ unsafe fn handle_raw_input(l: LPARAM) {
             return;
         }
         let kb = raw.data.keyboard;
-        if (kb.Message == WM_KEYDOWN || kb.Message == WM_SYSKEYDOWN)
+        let down = kb.Message == WM_KEYDOWN || kb.Message == WM_SYSKEYDOWN;
+        let up = kb.Message == WM_KEYUP || kb.Message == WM_SYSKEYUP;
+        if (down || up)
             && MAP_VKS.lock().is_ok_and(|v| v.contains(&kb.VKey))
+            && KEY_STATE.lock().is_ok_and(|mut s| s.event(kb.VKey, down))
         {
             KEY_TRIGGER.store(true, Ordering::Relaxed);
         }

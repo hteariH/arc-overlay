@@ -1,5 +1,6 @@
 use crate::geom::Rect;
 use image::{GrayImage, imageops};
+use std::path::Path;
 
 pub const TAB_W: u32 = 96;
 pub const TAB_H: u32 = 48;
@@ -34,8 +35,10 @@ fn template() -> &'static GrayImage {
 }
 
 fn mean_diff(screen: &GrayImage, tab_px: &Rect) -> f64 {
-    let p = tab_patch(screen, tab_px);
-    let t = template();
+    patch_diff(&tab_patch(screen, tab_px), template())
+}
+
+fn patch_diff(p: &GrayImage, t: &GrayImage) -> f64 {
     let sum: u64 = p
         .pixels()
         .zip(t.pixels())
@@ -46,6 +49,36 @@ fn mean_diff(screen: &GrayImage, tab_px: &Rect) -> f64 {
 
 pub fn is_map_open(screen: &GrayImage, tab_px: &Rect) -> bool {
     mean_diff(screen, tab_px) < THRESHOLD
+}
+
+/// Like `is_map_open`, but a `learned` template (see `save_learned`) also counts.
+pub fn is_map_open_with(screen: &GrayImage, tab_px: &Rect, learned: Option<&GrayImage>) -> bool {
+    let p = tab_patch(screen, tab_px);
+    patch_diff(&p, template()) < THRESHOLD || learned.is_some_and(|l| patch_diff(&p, l) < THRESHOLD)
+}
+
+/// True when the whole tab rect lies inside the screen (a clipped patch is not worth learning).
+pub fn tab_inside(screen: &GrayImage, tab_px: &Rect) -> bool {
+    tab_px.x0 >= 0.0
+        && tab_px.y0 >= 0.0
+        && tab_px.x1 > tab_px.x0
+        && tab_px.y1 > tab_px.y0
+        && tab_px.x1 <= screen.width() as f64
+        && tab_px.y1 <= screen.height() as f64
+}
+
+/// Loads a learned tab template; `None` if absent, unreadable or not `TAB_W`x`TAB_H`.
+pub fn load_learned(path: &Path) -> Option<GrayImage> {
+    let img = image::open(path).ok()?.to_luma8();
+    (img.dimensions() == (TAB_W, TAB_H)).then_some(img)
+}
+
+/// Atomic save (temp file + rename).
+pub fn save_learned(patch: &GrayImage, path: &Path) -> anyhow::Result<()> {
+    let tmp = path.with_extension("png.tmp");
+    patch.save_with_format(&tmp, image::ImageFormat::Png)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -114,6 +147,35 @@ mod tests {
             "black (diff={:.2})",
             mean_diff(&black, &tab)
         );
+    }
+
+    #[test]
+    fn learned_template_matches_and_roundtrips() {
+        let (img, tab) = load("dam_mid.png");
+        // A "foreign" screen: the tab area is a flat mid-grey that the embedded template rejects.
+        let mut foreign = img.clone();
+        for y in tab.y0 as u32..tab.y1 as u32 {
+            for x in tab.x0 as u32..tab.x1 as u32 {
+                foreign.put_pixel(x, y, image::Luma([200]));
+            }
+        }
+        assert!(!is_map_open(&foreign, &tab));
+        assert!(!is_map_open_with(&foreign, &tab, None));
+        let learned = tab_patch(&foreign, &tab);
+        assert!(is_map_open_with(&foreign, &tab, Some(&learned)));
+        assert!(!is_map_open_with(
+            &image::GrayImage::new(2000, 1125),
+            &tab,
+            Some(&learned)
+        ));
+        let dir = std::env::temp_dir().join(format!("arcov-learn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("map_tab_learned.png");
+        save_learned(&learned, &p).unwrap();
+        assert_eq!(load_learned(&p), Some(learned));
+        assert_eq!(load_learned(&dir.join("nope.png")), None);
+        assert!(tab_inside(&img, &tab));
+        assert!(!tab_inside(&image::GrayImage::new(100, 100), &tab));
     }
 
     #[test]

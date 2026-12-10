@@ -171,6 +171,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             None
         }
     };
+    detector.enable_tab_learning(data.join("map_tab_learned.png"));
     let mut burst = Burst::default();
     let vks: Vec<u16> = cfg
         .map_keys
@@ -261,8 +262,11 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             dirty = true;
         }
         let shown = sel.overlay();
-        if overlay.take_key_trigger() {
-            burst.trigger(now);
+        if overlay.take_key_trigger() && shown {
+            // A press while a map is shown is most likely a close: re-check now, no burst.
+            if view.is_none() {
+                burst.trigger(now);
+            }
             next = now;
         }
         if shown && Instant::now() >= next {
@@ -296,7 +300,15 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             }
             if let Some(screen) = grabbed {
                 let t = Instant::now();
-                let (v, hnt) = match detector.detect(&screen, &regions, cfg.blind_detect) {
+                let (v, hnt) = match detector.detect(
+                    &screen,
+                    &regions,
+                    mapkeys::blind_allowed(
+                        cfg.blind_detect,
+                        burst.active(Instant::now()),
+                        view.is_some(),
+                    ),
+                ) {
                     Detection::Found(v) => {
                         unknown_streak = 0;
                         (Some(v), None)

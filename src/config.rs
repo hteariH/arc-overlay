@@ -78,7 +78,7 @@ impl Default for Config {
             y1: y1 / 1125.0,
         };
         Config {
-            detect_interval_ms_closed: 1000,
+            detect_interval_ms_closed: 500,
             detect_interval_ms_open: 50,
             blind_detect: true,
             map_keys: vec!["M".into()],
@@ -172,7 +172,7 @@ mod tests {
         assert!(c.blind_detect);
         assert_eq!(c.map_keys, vec!["M".to_string()]);
         assert_eq!(c.detect_interval_ms_open, 40);
-        assert_eq!(c.detect_interval_ms_closed, 1000);
+        assert_eq!(c.detect_interval_ms_closed, 500);
     }
     #[test]
     fn load_error_names_the_file() {

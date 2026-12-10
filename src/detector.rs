@@ -2,14 +2,21 @@ use crate::{
     config::Regions,
     features::{Pairs, extract, test_pairs},
     fetch::map_dir,
-    mapopen::is_map_open,
+    geom::Rect,
+    mapopen::{is_map_open_with, load_learned, save_learned, tab_inside, tab_patch},
     maps::MAPS,
-    matcher::{RefPyramid, find_in_levels, to_work},
+    matcher::{MIN_VOTES, RefPyramid, find_in_levels, to_work},
     project::MapView,
 };
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 const WORK_FEATURES: usize = 1500;
+const LEARN_MIN_INTERVAL: Duration = Duration::from_secs(10);
+/// Without the tab confirming "map open", a match must be stronger than the plain threshold.
+const BLIND_MIN_VOTES: usize = 2 * MIN_VOTES;
 
 /// Ordered scan plan: `(map_index, level_indices)`.
 /// When tracking `last = Some((mi, li))`, scans `li-1..li+2` on `mi`, then the remaining levels
@@ -52,6 +59,9 @@ pub struct Detector {
     maps: Vec<(&'static str, RefPyramid)>,
     pairs: Pairs,
     last: Option<(usize, usize)>, // (map index, level)
+    learned: Option<image::GrayImage>,
+    learn_path: Option<PathBuf>,
+    last_learn: Option<Instant>,
 }
 
 impl Detector {
@@ -60,6 +70,9 @@ impl Detector {
             maps,
             pairs: test_pairs(),
             last: None,
+            learned: None,
+            learn_path: None,
+            last_learn: None,
         }
     }
 
@@ -94,7 +107,45 @@ impl Detector {
             maps,
             pairs,
             last: None,
+            learned: None,
+            learn_path: None,
+            last_learn: None,
         })
+    }
+
+    /// Use `path` for the learned tab template: loads it if present and saves a new one there
+    /// whenever a blind detect finds a map the embedded tab template did not recognise.
+    pub fn enable_tab_learning(&mut self, path: PathBuf) {
+        self.learned = load_learned(&path);
+        if self.learned.is_some() {
+            log::info!("learned map tab template loaded from {}", path.display());
+        }
+        self.learn_path = Some(path);
+    }
+
+    pub fn has_learned_tab(&self) -> bool {
+        self.learned.is_some()
+    }
+
+    fn learn_tab(&mut self, screen: &image::GrayImage, tab_px: &Rect) {
+        let Some(path) = self.learn_path.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        if !tab_inside(screen, tab_px)
+            || self
+                .last_learn
+                .is_some_and(|t| now.duration_since(t) < LEARN_MIN_INTERVAL)
+        {
+            return;
+        }
+        self.last_learn = Some(now);
+        let patch = tab_patch(screen, tab_px);
+        match save_learned(&patch, &path) {
+            Ok(()) => log::info!("learned the map tab look, saved {}", path.display()),
+            Err(e) => log::warn!("cannot save {}: {e:#}", path.display()),
+        }
+        self.learned = Some(patch);
     }
 
     pub fn loaded_maps(&self) -> Vec<&'static str> {
@@ -109,7 +160,7 @@ impl Detector {
         regions_px: &Regions,
         blind: bool,
     ) -> Detection {
-        let tab = is_map_open(screen, &regions_px.tab);
+        let tab = is_map_open_with(screen, &regions_px.tab, self.learned.as_ref());
         if !tab && !blind {
             self.last = None;
             return Detection::Closed;
@@ -120,6 +171,12 @@ impl Detector {
         // 2) acquire across all other maps.
         for (mi, levels) in scan_plan(&self.maps, self.last) {
             if let Some(f) = find_in_levels(&feats, &self.maps[mi].1, &levels) {
+                if !tab && f.votes < BLIND_MIN_VOTES {
+                    continue;
+                }
+                if !tab {
+                    self.learn_tab(screen, &regions_px.tab);
+                }
                 self.last = Some((mi, f.level));
                 return Detection::Found(MapView {
                     map_id: self.maps[mi].0,

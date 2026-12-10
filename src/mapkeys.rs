@@ -32,6 +32,40 @@ pub fn parse_key(name: &str) -> Option<u16> {
     None
 }
 
+/// Whether the detector may run feature matching without the tab template matching: only while
+/// a key burst is active or a map is already shown (tracking is cheap), and only if enabled.
+pub fn blind_allowed(enabled: bool, burst_active: bool, map_shown: bool) -> bool {
+    enabled && (burst_active || map_shown)
+}
+
+/// Per-key down state, to turn auto-repeated key-downs into a single trigger.
+#[derive(Debug, Default)]
+pub struct KeyState {
+    down: Vec<u16>,
+}
+
+impl KeyState {
+    pub const fn new() -> KeyState {
+        KeyState { down: Vec::new() }
+    }
+
+    /// Records a key event; true only for a down transition (not auto-repeat).
+    pub fn event(&mut self, vk: u16, down: bool) -> bool {
+        let pos = self.down.iter().position(|&k| k == vk);
+        match (down, pos) {
+            (true, None) => {
+                self.down.push(vk);
+                true
+            }
+            (false, Some(i)) => {
+                self.down.swap_remove(i);
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Burst {
     last: Option<Instant>,
@@ -66,6 +100,24 @@ mod tests {
         assert_eq!(parse_key("F0"), None);
         assert_eq!(parse_key("ctrl+M"), None);
         assert_eq!(parse_key(""), None);
+    }
+
+    #[test]
+    fn blind_decision() {
+        assert!(!blind_allowed(true, false, false));
+        assert!(blind_allowed(true, true, false));
+        assert!(blind_allowed(true, false, true));
+        assert!(!blind_allowed(false, true, true));
+    }
+
+    #[test]
+    fn auto_repeat_is_one_trigger() {
+        let mut k = KeyState::default();
+        assert!(k.event(0x4D, true));
+        assert!(!k.event(0x4D, true));
+        assert!(!k.event(0x4D, true));
+        assert!(!k.event(0x4D, false));
+        assert!(k.event(0x4D, true));
     }
 
     #[test]

@@ -490,3 +490,47 @@ fn blind_detect_is_closed_on_noise_and_black() {
         Detection::Closed
     );
 }
+
+#[test]
+fn blind_on_tab_matched_unrecognisable_frame_is_unknown() {
+    // Tab matches but no map is loaded: blind mode must not change Unknown into Closed.
+    let mut d = Detector::from_pyramids(vec![]);
+    let img = image::open("tests/fixtures/dam_mid.png")
+        .unwrap()
+        .to_luma8();
+    assert_eq!(d.detect(&img, &regions_for(&img), true), Detection::Unknown);
+}
+
+#[test]
+fn blind_found_learns_tab_and_next_detect_passes_tab_check() {
+    if skip_without_data() {
+        return;
+    }
+    let (img, regions) = tab_blanked();
+    let dir = std::env::temp_dir().join(format!("arcov-learn-det-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("map_tab_learned.png");
+    let _ = std::fs::remove_file(&path);
+    let mut d = detector();
+    d.enable_tab_learning(path.clone());
+    assert!(!d.has_learned_tab());
+    assert!(matches!(
+        d.detect(&img, &regions, true),
+        Detection::Found(_)
+    ));
+    assert!(d.has_learned_tab());
+    assert!(path.exists());
+    // Tab now matches the learned template: non-blind detect finds the map.
+    assert!(matches!(
+        d.detect(&img, &regions, false),
+        Detection::Found(_)
+    ));
+    // A fresh detector loads it from disk.
+    let mut d2 = detector();
+    d2.enable_tab_learning(path);
+    assert!(d2.has_learned_tab());
+    assert!(matches!(
+        d2.detect(&img, &regions, false),
+        Detection::Found(_)
+    ));
+}
