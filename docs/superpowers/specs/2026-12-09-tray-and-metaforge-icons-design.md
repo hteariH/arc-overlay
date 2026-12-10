@@ -170,6 +170,19 @@ depending on it:
   and the current directory does (development via `cargo run`) is the current directory used.
   (Previously an installed exe without `data/` used the current directory.)
 
+## Map key choice in the tray (added 2026-12-10)
+
+- Tray submenu **Map key** (placed after the category submenus, before "Update map data") with
+  check items **M**, **Mouse back (Mouse4)**, **Mouse forward (Mouse5)**. Each toggles that key's
+  membership in `map_keys`; several may be on; none on = key trigger off. Keys in `map_keys` that
+  are not among the presets are kept untouched (not shown).
+- Membership is compared by virtual-key code (so `mouseback` in config counts as Mouse4); when
+  adding, the canonical name is written (`M`, `Mouse4`, `Mouse5`).
+- Applied live: the raw-input VK set is replaced and devices re-registered — mouse registered
+  only while a mouse VK is configured, keyboard only while a keyboard VK is (removal via
+  `RIDEV_REMOVE`); config saved; menu checks synced. Registration failure → `warn!`, the config
+  change is still saved.
+
 ## Components
 
 | Unit | Responsibility | Depends on |
