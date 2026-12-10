@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — release candidate (v0.2.0-rc.2, 2026-12-10)
 
 - `map_keys` accepts the mouse side buttons: `Mouse4` (`MouseBack`, `XButton1`) and `Mouse5`
   (`MouseForward`, `XButton2`). The mouse is only listened to (Raw Input, read-only) when such a
@@ -10,9 +10,6 @@
 - First run without map data: the app starts, downloads the data automatically and restarts.
 - Changed: the base directory is the exe's folder; the current directory is only used when the
   exe's folder has no `data/` and the current one does.
-
-## 0.2.0 — 2026-12-10
-
 - Tray icon with a MetaForge-style menu: per-category submenus with per-subcategory filters
   (All / None), overlay and debug toggles, open data folder, exit.
 - Markers are drawn with MetaForge icons; `arc-overlay-data fetch --icons` downloads them.
