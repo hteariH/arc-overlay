@@ -506,7 +506,14 @@ fn blind_found_learns_tab_and_next_detect_passes_tab_check() {
     if skip_without_data() {
         return;
     }
-    let (img, regions) = tab_blanked();
+    // A foreign-looking tab (outlined bars, e.g. another language) the embedded template rejects.
+    let (mut img, regions) = tab_blanked();
+    let t = regions.tab;
+    for y in (t.y0 as u32)..(t.y1 as u32) {
+        for x in (t.x0 as u32)..(t.x1 as u32) {
+            img.put_pixel(x, y, image::Luma([if (x / 6) % 2 == 0 { 30 } else { 220 }]));
+        }
+    }
     let dir = std::env::temp_dir().join(format!("arcov-learn-det-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("map_tab_learned.png");
@@ -514,10 +521,13 @@ fn blind_found_learns_tab_and_next_detect_passes_tab_check() {
     let mut d = detector();
     d.enable_tab_learning(path.clone());
     assert!(!d.has_learned_tab());
-    assert!(matches!(
-        d.detect(&img, &regions, true),
-        Detection::Found(_)
-    ));
+    for i in 0..3 {
+        assert!(!d.has_learned_tab(), "learned too early (before call {i})");
+        assert!(matches!(
+            d.detect(&img, &regions, true),
+            Detection::Found(_)
+        ));
+    }
     assert!(d.has_learned_tab());
     assert!(path.exists());
     // Tab now matches the learned template: non-blind detect finds the map.

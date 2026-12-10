@@ -3,18 +3,17 @@ use crate::{
     features::{Pairs, extract, test_pairs},
     fetch::map_dir,
     geom::Rect,
-    mapopen::{is_map_open_with, load_learned, save_learned, tab_inside, tab_patch},
+    mapopen::{
+        LearnGate, SelfHeal, is_map_open, load_learned, matches_template, save_learned, tab_inside,
+        tab_patch,
+    },
     maps::MAPS,
     matcher::{MIN_VOTES, RefPyramid, find_in_levels, to_work},
     project::MapView,
 };
-use std::{
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::path::{Path, PathBuf};
 
 const WORK_FEATURES: usize = 1500;
-const LEARN_MIN_INTERVAL: Duration = Duration::from_secs(10);
 /// Without the tab confirming "map open", a match must be stronger than the plain threshold.
 const BLIND_MIN_VOTES: usize = 2 * MIN_VOTES;
 
@@ -61,7 +60,9 @@ pub struct Detector {
     last: Option<(usize, usize)>, // (map index, level)
     learned: Option<image::GrayImage>,
     learn_path: Option<PathBuf>,
-    last_learn: Option<Instant>,
+    gate: LearnGate,
+    heal: SelfHeal,
+    learned_this_run: bool,
 }
 
 impl Detector {
@@ -72,7 +73,9 @@ impl Detector {
             last: None,
             learned: None,
             learn_path: None,
-            last_learn: None,
+            gate: LearnGate::default(),
+            heal: SelfHeal::default(),
+            learned_this_run: false,
         }
     }
 
@@ -109,7 +112,9 @@ impl Detector {
             last: None,
             learned: None,
             learn_path: None,
-            last_learn: None,
+            gate: LearnGate::default(),
+            heal: SelfHeal::default(),
+            learned_this_run: false,
         })
     }
 
@@ -127,25 +132,42 @@ impl Detector {
         self.learned.is_some()
     }
 
+    /// Called for each blind Found (tab not matched): learns after a stable streak, once per run.
     fn learn_tab(&mut self, screen: &image::GrayImage, tab_px: &Rect) {
         let Some(path) = self.learn_path.clone() else {
             return;
         };
-        let now = Instant::now();
-        if !tab_inside(screen, tab_px)
-            || self
-                .last_learn
-                .is_some_and(|t| now.duration_since(t) < LEARN_MIN_INTERVAL)
-        {
+        if self.learned_this_run {
             return;
         }
-        self.last_learn = Some(now);
+        if !tab_inside(screen, tab_px) {
+            self.gate.reset();
+            return;
+        }
         let patch = tab_patch(screen, tab_px);
+        if !self.gate.observe(&patch) {
+            return;
+        }
         match save_learned(&patch, &path) {
             Ok(()) => log::info!("learned the map tab look, saved {}", path.display()),
             Err(e) => log::warn!("cannot save {}: {e:#}", path.display()),
         }
+        self.learned_this_run = true;
         self.learned = Some(patch);
+    }
+
+    fn drop_poisoned_template(&mut self) {
+        log::warn!(
+            "learned map tab template looks wrong (map not recognised repeatedly); dropping it"
+        );
+        self.learned = None;
+        self.learned_this_run = false;
+        self.gate.reset();
+        if let Some(p) = &self.learn_path
+            && let Err(e) = std::fs::remove_file(p)
+        {
+            log::warn!("cannot delete {}: {e}", p.display());
+        }
     }
 
     pub fn loaded_maps(&self) -> Vec<&'static str> {
@@ -160,7 +182,16 @@ impl Detector {
         regions_px: &Regions,
         blind: bool,
     ) -> Detection {
-        let tab = is_map_open_with(screen, &regions_px.tab, self.learned.as_ref());
+        let embedded = is_map_open(screen, &regions_px.tab);
+        let learned_only = !embedded
+            && self
+                .learned
+                .as_ref()
+                .is_some_and(|l| matches_template(screen, &regions_px.tab, l));
+        let tab = embedded || learned_only;
+        if tab || !blind {
+            self.gate.reset();
+        }
         if !tab && !blind {
             self.last = None;
             return Detection::Closed;
@@ -177,6 +208,9 @@ impl Detector {
                 if !tab {
                     self.learn_tab(screen, &regions_px.tab);
                 }
+                if learned_only {
+                    self.heal.reset();
+                }
                 self.last = Some((mi, f.level));
                 return Detection::Found(MapView {
                     map_id: self.maps[mi].0,
@@ -186,7 +220,11 @@ impl Detector {
             }
         }
         self.last = None;
+        self.gate.reset();
         if tab {
+            if learned_only && self.heal.unknown() {
+                self.drop_poisoned_template();
+            }
             Detection::Unknown
         } else {
             Detection::Closed
