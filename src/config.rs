@@ -141,6 +141,79 @@ impl Config {
     }
 }
 
+/// `config.toml` shared by the overlay and the settings window (separate processes).
+/// Rule for both: call `refresh()` before applying a user edit, then edit `cfg`, then `save()`.
+pub struct SharedConfig {
+    pub cfg: Config,
+    path: std::path::PathBuf,
+    /// (mtime, length) of the file as last read or written by us.
+    stamp: Option<(std::time::SystemTime, u64)>,
+    /// The file on disk does not parse: never save over it until it does again.
+    broken: bool,
+}
+
+impl SharedConfig {
+    pub fn load(path: &Path) -> anyhow::Result<SharedConfig> {
+        let cfg = Config::load_or_create(path)?;
+        Ok(SharedConfig {
+            cfg,
+            path: path.to_path_buf(),
+            stamp: stamp_of(path),
+            broken: false,
+        })
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// Re-reads the file if it changed on disk since we last read or wrote it.
+    /// Returns true when `cfg` was replaced by a different value.
+    pub fn refresh(&mut self) -> bool {
+        let now = stamp_of(&self.path);
+        if now == self.stamp {
+            return false;
+        }
+        self.stamp = now;
+        let parsed = std::fs::read_to_string(&self.path)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| toml::from_str::<Config>(&t).map_err(anyhow::Error::from));
+        match parsed {
+            Ok(c) => {
+                self.broken = false;
+                if c != self.cfg {
+                    self.cfg = c;
+                    return true;
+                }
+                false
+            }
+            Err(e) => {
+                if !self.broken {
+                    log::warn!(
+                        "{} changed but does not parse ({e:#}); keeping the previous settings",
+                        self.path.display()
+                    );
+                }
+                self.broken = true;
+                false
+            }
+        }
+    }
+    pub fn save(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.broken,
+            "{} does not parse; not overwriting it (fix or delete it)",
+            self.path.display()
+        );
+        self.cfg.save(&self.path)?;
+        self.stamp = stamp_of(&self.path);
+        Ok(())
+    }
+}
+
+fn stamp_of(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +255,41 @@ mod tests {
         std::fs::write(&p, "this is = = not toml").unwrap();
         let e = format!("{:#}", Config::load_or_create(&p).unwrap_err());
         assert!(e.contains(&p.display().to_string()), "{e}");
+    }
+    fn tmp_cfg(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("arcov-shared-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.toml")
+    }
+    #[test]
+    fn shared_config_ignores_own_save_and_sees_external_write() {
+        let p = tmp_cfg("echo");
+        let mut a = SharedConfig::load(&p).unwrap();
+        assert!(!a.refresh(), "fresh load: nothing changed");
+        a.cfg.map_keys = vec!["Mouse4".into()];
+        a.save().unwrap();
+        assert!(!a.refresh(), "own save must not echo back");
+        // another process edits the file
+        let mut b = SharedConfig::load(&p).unwrap();
+        assert_eq!(b.cfg.map_keys, vec!["Mouse4".to_string()]);
+        b.cfg.map_keys = vec!["M".into(), "Mouse5".into()];
+        b.save().unwrap();
+        assert!(a.refresh());
+        assert_eq!(a.cfg.map_keys, vec!["M".to_string(), "Mouse5".to_string()]);
+        assert!(!a.refresh());
+    }
+    #[test]
+    fn shared_config_does_not_overwrite_a_broken_file() {
+        let p = tmp_cfg("broken");
+        let mut a = SharedConfig::load(&p).unwrap();
+        std::fs::write(&p, "map_keys = [ broken").unwrap();
+        assert!(!a.refresh(), "unparsable file is not applied");
+        assert!(a.save().is_err(), "must not clobber a hand edit");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "map_keys = [ broken");
+        std::fs::write(&p, "map_keys = [\"Mouse5\"]\n").unwrap();
+        assert!(a.refresh());
+        assert_eq!(a.cfg.map_keys, vec!["Mouse5".to_string()]);
+        a.save().unwrap();
     }
 }

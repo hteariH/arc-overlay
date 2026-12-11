@@ -3,7 +3,7 @@ use crate::{
     catalog::{Catalog, Legend},
     config::{Config, Regions},
     detector::{Detection, Detector},
-    fetch::{self, HttpTileSource, MapMeta, map_dir},
+    fetch::{self, HttpTileSource},
     geom::{CoordMap, Rect},
     hotkeys::Hotkeys,
     mapkeys::{self, Burst},
@@ -161,35 +161,6 @@ fn progress_tooltip(id: &str, i: usize, n: usize) -> String {
     }
 }
 
-fn load_map(root: &Path, id: &str) -> anyhow::Result<(Vec<markers::Marker>, CoordMap)> {
-    let dir = map_dir(root, id);
-    let meta_path = dir.join("meta.json");
-    let meta_json = std::fs::read_to_string(&meta_path)
-        .with_context(|| format!("reading {}", meta_path.display()))?;
-    let meta: MapMeta = serde_json::from_str(&meta_json)
-        .with_context(|| format!("parsing {}", meta_path.display()))?;
-    let def = maps::by_id(id).ok_or_else(|| anyhow::anyhow!("unknown map {id}"))?;
-    // An interrupted update can leave a new reference.png next to an old meta.json.
-    let ref_path = dir.join("reference.png");
-    let dims = image::ImageReader::open(&ref_path)
-        .and_then(|r| r.with_guessed_format())
-        .map_err(anyhow::Error::from)
-        .and_then(|r| r.into_dimensions().map_err(anyhow::Error::from))
-        .with_context(|| format!("reading {}", ref_path.display()))?;
-    anyhow::ensure!(
-        dims == (meta.width, meta.height),
-        "{id}: meta.json says {}x{} but reference.png is {}x{} (interrupted update?)",
-        meta.width,
-        meta.height,
-        dims.0,
-        dims.1
-    );
-    Ok((
-        markers::load_markers(&dir.join("markers.json"))?,
-        def.coord_map(meta.tile_px),
-    ))
-}
-
 /// Parses `map_keys` and (re-)registers Raw Input for them; failure only warns.
 fn apply_map_keys(overlay: &Overlay, map_keys: &[String], startup: bool) {
     let vks: Vec<u16> = map_keys
@@ -238,7 +209,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     };
     let mut loaded: Vec<(&'static str, Vec<markers::Marker>, CoordMap)> = Vec::new();
     for id in detector.loaded_maps() {
-        match load_map(&data, id) {
+        match maps::load_map(&data, id) {
             Ok((ms, coord)) => loaded.push((id, ms, coord)),
             Err(e) => log::error!("{id}: markers: {e:#}"),
         }
@@ -598,28 +569,6 @@ fn relaunch_self(exe_dir: &Path) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn load_map_rejects_meta_reference_size_mismatch() {
-        let root = std::env::temp_dir().join(format!("arcov-loadmap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let dir = map_dir(&root, "dam");
-        std::fs::create_dir_all(&dir).unwrap();
-        image::RgbImage::new(4, 4)
-            .save(dir.join("reference.png"))
-            .unwrap();
-        let meta = MapMeta {
-            map_id: "dam".into(),
-            tile_px: 4.0,
-            width: 8,
-            height: 8,
-            fetched_at_unix: 0,
-        };
-        std::fs::write(dir.join("meta.json"), serde_json::to_string(&meta).unwrap()).unwrap();
-        let err = load_map(&root, "dam").unwrap_err();
-        assert!(format!("{err:#}").contains("interrupted update"), "{err:#}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     #[test]
     fn download_tooltips() {
         let stats = |maps_failed, icons_failed| fetch::FetchAllStats {
