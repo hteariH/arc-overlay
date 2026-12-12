@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Event, Key, Modifiers};
+use eframe::egui::{self, Event, Key};
 
 use super::keys::{button_name, key_name};
 use crate::{
@@ -17,6 +17,36 @@ use crate::{
 };
 
 const REFRESH_EVERY: Duration = Duration::from_millis(500);
+
+/// What the first relevant input event of a frame means while recording a map key.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recorded {
+    Cancel,
+    Key(&'static str),
+}
+
+/// First event that cancels (Esc) or names a supported key / extra mouse button.
+pub fn record_action(events: &[Event]) -> Option<Recorded> {
+    events.iter().find_map(|ev| match ev {
+        Event::Key {
+            key: Key::Escape,
+            pressed: true,
+            ..
+        } => Some(Recorded::Cancel),
+        Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            ..
+        } => key_name(*key).map(Recorded::Key),
+        Event::PointerButton {
+            button,
+            pressed: true,
+            ..
+        } => button_name(*button).map(Recorded::Key),
+        _ => None,
+    })
+}
 
 pub struct SettingsApp {
     pub shared: SharedConfig,
@@ -59,38 +89,29 @@ impl SettingsApp {
     }
 
     fn record_events(&mut self, ctx: &egui::Context) {
-        let events = ctx.input(|i| i.events.clone());
-        for ev in events {
-            let name = match ev {
-                Event::Key {
-                    key: Key::Escape,
-                    pressed: true,
-                    ..
-                } => {
-                    self.recording = false;
-                    break;
-                }
-                Event::Key {
-                    key,
-                    pressed: true,
-                    repeat: false,
-                    ..
-                } => key_name(key),
-                Event::PointerButton {
-                    button,
-                    pressed: true,
-                    ..
-                } => button_name(button),
-                _ => None,
-            };
-            if let Some(n) = name {
+        if ctx.input(|i| !i.focused) {
+            self.recording = false;
+            return;
+        }
+        let action = ctx.input(|i| record_action(&i.events));
+        // Recording owns the keyboard: widgets must not also see these events (Space would
+        // press a focused button, Tab would move focus).
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    Event::Key { .. } | Event::PointerButton { .. } | Event::Text(_)
+                )
+            })
+        });
+        match action {
+            Some(Recorded::Cancel) => self.recording = false,
+            Some(Recorded::Key(n)) => {
                 self.edit(|c, _| c.map_keys = toggle_key(&c.map_keys, n, true));
                 self.recording = false;
-                break;
             }
+            None => {}
         }
-        // Keep egui's focus navigation from swallowing Tab while recording.
-        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
     }
 
     fn top_panel(&mut self, ui: &mut egui::Ui) {
@@ -159,5 +180,73 @@ impl eframe::App for SettingsApp {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.label("Markers");
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Modifiers, PointerButton};
+
+    fn key(key: Key, pressed: bool, repeat: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn button(button: PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: egui::Pos2::ZERO,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn escape_cancels() {
+        assert_eq!(
+            record_action(&[key(Key::Escape, true, false)]),
+            Some(Recorded::Cancel)
+        );
+    }
+
+    #[test]
+    fn repeat_and_release_ignored() {
+        assert_eq!(record_action(&[key(Key::A, true, true)]), None);
+        assert_eq!(record_action(&[key(Key::A, false, false)]), None);
+        assert_eq!(record_action(&[button(PointerButton::Extra1, false)]), None);
+    }
+
+    #[test]
+    fn key_press_is_named() {
+        assert_eq!(
+            record_action(&[key(Key::A, true, false)]),
+            Some(Recorded::Key("A"))
+        );
+    }
+
+    #[test]
+    fn mouse_buttons() {
+        assert_eq!(
+            record_action(&[button(PointerButton::Extra1, true)]),
+            Some(Recorded::Key("Mouse4"))
+        );
+        assert_eq!(record_action(&[button(PointerButton::Primary, true)]), None);
+    }
+
+    #[test]
+    fn first_valid_event_wins() {
+        let events = [
+            key(Key::ArrowUp, true, false),
+            button(PointerButton::Primary, true),
+            key(Key::B, true, false),
+            key(Key::Escape, true, false),
+        ];
+        assert_eq!(record_action(&events), Some(Recorded::Key("B")));
     }
 }

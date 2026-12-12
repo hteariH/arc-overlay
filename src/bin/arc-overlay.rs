@@ -59,9 +59,19 @@ fn main() {
         "arc-overlay"
     };
     let log_path = base.join(format!("{stem}.log"));
-    // Keep the previous run's log (also the one from before a relaunch).
-    let _ = std::fs::rename(&log_path, base.join(format!("{stem}.log.prev")));
-    let log_ok = match std::fs::File::create(&log_path) {
+    let log_file = if settings {
+        // Appended, never rotated: a duplicate launch must not displace the running
+        // instance's log (it exits right after logging that it focused the first one).
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+    } else {
+        // Keep the previous run's log (also the one from before a relaunch).
+        let _ = std::fs::rename(&log_path, base.join(format!("{stem}.log.prev")));
+        std::fs::File::create(&log_path)
+    };
+    let log_ok = match log_file {
         Ok(f) => {
             simplelog::WriteLogger::init(log::LevelFilter::Info, Default::default(), f).is_ok()
         }
