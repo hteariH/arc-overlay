@@ -94,14 +94,14 @@ impl SettingsApp {
             return;
         }
         let action = ctx.input(|i| record_action(&i.events));
-        // Recording owns the keyboard: widgets must not also see these events (Space would
-        // press a focused button, Tab would move focus).
+        // Recording owns the keyboard and the side buttons: widgets must not also see these
+        // events (Space would press a focused button, Tab would move focus). Ordinary clicks
+        // stay, so the Cancel button keeps working.
         ctx.input_mut(|i| {
-            i.events.retain(|e| {
-                !matches!(
-                    e,
-                    Event::Key { .. } | Event::PointerButton { .. } | Event::Text(_)
-                )
+            i.events.retain(|e| match e {
+                Event::Key { .. } | Event::Text(_) => false,
+                Event::PointerButton { button, .. } => button_name(*button).is_none(),
+                _ => true,
             })
         });
         match action {
