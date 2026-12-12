@@ -1,7 +1,7 @@
 //! One pre-rendered image per legend entry: MetaForge's pin/square shape in the entry colour
 //! with MetaForge's icon inside.
 use crate::{
-    catalog::{EntryId, Legend, Style, Variant},
+    catalog::{Entry, EntryId, Legend, Style, Variant},
     render::parse_color,
 };
 use image::{RgbaImage, imageops::FilterType};
@@ -26,19 +26,7 @@ impl Sprites {
             .entries
             .iter()
             .map(|e| {
-                let icon = e.icon.as_ref().and_then(|p| {
-                    let path = icons_dir.join(p);
-                    if !path.exists() {
-                        return None;
-                    }
-                    match image::open(&path) {
-                        Ok(i) => Some(i.to_rgba8()),
-                        Err(err) => {
-                            log::warn!("cannot decode icon {}: {err}", path.display());
-                            None
-                        }
-                    }
-                });
+                let icon = load_icon(icons_dir, e);
                 if icon.is_none() {
                     missing += 1;
                 }
@@ -58,6 +46,21 @@ impl Sprites {
     }
     pub fn missing_icons(&self) -> usize {
         self.missing
+    }
+}
+
+/// The entry's icon from `icons_dir`; `None` when it has none, the file is missing or undecodable.
+pub fn load_icon(icons_dir: &Path, e: &Entry) -> Option<RgbaImage> {
+    let path = icons_dir.join(e.icon.as_ref()?);
+    if !path.exists() {
+        return None;
+    }
+    match image::open(&path) {
+        Ok(i) => Some(i.to_rgba8()),
+        Err(err) => {
+            log::warn!("cannot decode icon {}: {err}", path.display());
+            None
+        }
     }
 }
 

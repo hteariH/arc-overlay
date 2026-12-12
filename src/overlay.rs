@@ -11,7 +11,8 @@ use windows::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             Input::{
                 GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
-                RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
+                RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
+                RegisterRawInputDevices,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
@@ -127,6 +128,8 @@ pub struct Overlay {
     bits: *mut u8,
     w: i32,
     h: i32,
+    /// Raw Input devices currently registered as `(keyboard, mouse)`.
+    raw_devs: std::cell::Cell<(bool, bool)>,
 }
 
 impl Overlay {
@@ -219,6 +222,7 @@ impl Overlay {
                 bits: bits as *mut u8,
                 w,
                 h,
+                raw_devs: std::cell::Cell::new((false, false)),
             })
         }
     }
@@ -273,41 +277,48 @@ impl Overlay {
     }
 
     /// Passively listens (RIDEV_INPUTSINK: works unfocused, never consumes input) for key-downs
-    /// of `vks`; poll with `take_key_trigger`. The mouse is only registered when `vks` contains
-    /// a mouse button (Mouse4/Mouse5), the keyboard only when it contains a keyboard key.
-    /// Returns which devices were registered as `(keyboard, mouse)`.
+    /// of `vks`; poll with `take_key_trigger`. Callable again to replace the key set: the mouse
+    /// is registered only while `vks` contains a mouse button (Mouse4/Mouse5), the keyboard only
+    /// while it contains a keyboard key; a device no longer needed is removed (RIDEV_REMOVE).
+    /// Returns which devices are registered afterwards as `(keyboard, mouse)`.
     pub fn register_raw_input(&self, vks: &[u16]) -> anyhow::Result<(bool, bool)> {
         if let Ok(mut v) = MAP_VKS.lock() {
             *v = vks.to_vec();
         }
-        let mut dev = Vec::new();
-        if vks.iter().any(|&k| !crate::mapkeys::is_mouse_vk(k)) {
-            dev.push(RAWINPUTDEVICE {
-                usUsagePage: 1,
-                usUsage: 6,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: self.hwnd,
-            });
+        if let Ok(mut s) = KEY_STATE.lock() {
+            s.retain(vks);
         }
-        if vks.iter().any(|&k| crate::mapkeys::is_mouse_vk(k)) {
-            dev.push(RAWINPUTDEVICE {
-                usUsagePage: 1,
-                usUsage: 2,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: self.hwnd,
-            });
-        }
-        let kinds = (
-            dev.iter().any(|d| d.usUsage == 6),
-            dev.iter().any(|d| d.usUsage == 2),
+        let want = (
+            vks.iter().any(|&k| !crate::mapkeys::is_mouse_vk(k)),
+            vks.iter().any(|&k| crate::mapkeys::is_mouse_vk(k)),
         );
+        let have = self.raw_devs.get();
+        let mut dev = Vec::new();
+        for (usage, want, have) in [(6u16, want.0, have.0), (2u16, want.1, have.1)] {
+            if want {
+                dev.push(RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: usage,
+                    dwFlags: RIDEV_INPUTSINK,
+                    hwndTarget: self.hwnd,
+                });
+            } else if have {
+                dev.push(RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: usage,
+                    dwFlags: RIDEV_REMOVE,
+                    hwndTarget: HWND::default(),
+                });
+            }
+        }
         if dev.is_empty() {
-            return Ok(kinds);
+            return Ok(have);
         }
         unsafe {
             RegisterRawInputDevices(&dev, std::mem::size_of::<RAWINPUTDEVICE>() as u32)?;
         }
-        Ok(kinds)
+        self.raw_devs.set(want);
+        Ok(want)
     }
 
     /// True once per configured key press since the last call.

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Settings window (`arc-overlay.exe --settings`, opened from the tray **Settings…** item or a double
+  click on the tray icon): show overlay, map keys, update map data, open data folder, marker
+  categories with icons, All / None and search. Only one window at a time.
+- Map keys can be recorded in the settings window (**+ Add…** takes the next key or mouse side
+  button; Esc cancels) and removed from their chips.
+- `show`, `map_keys`, `detect_interval_ms_closed`, `detect_interval_ms_open` and `blind_detect` in
+  `config.toml` are reloaded live, including hand edits; regions, hotkeys and marker size still
+  need a restart. The settings window logs to `arc-overlay-settings.log` (rotated past 1 MiB). A `config.toml` that does not parse is never overwritten.
+- Tray submenu **Map key**: choose M, Mouse back (Mouse4) and/or Mouse forward (Mouse5) as the
+  map-key trigger. Applied live (Raw Input re-registered, mouse only listened to while a mouse
+  button is selected) and saved in `config.toml`; other `map_keys` entries are kept.
+
 ## 0.2.0 — release candidate (v0.2.0-rc.2, 2026-12-10)
 
 - `map_keys` accepts the mouse side buttons: `Mouse4` (`MouseBack`, `XButton1`) and `Mouse5`

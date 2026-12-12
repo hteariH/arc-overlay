@@ -118,13 +118,9 @@ impl Config {
         }
     }
 
-    /// Atomic save: write `config.toml.tmp`, then rename over `path`.
+    /// Atomic save: write a per-process temp file, then rename over `path`.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        use anyhow::Context;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)
-            .with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+        write_atomic(path, &toml::to_string_pretty(self)?)
     }
     pub fn load_or_create(path: &Path) -> anyhow::Result<Config> {
         use anyhow::Context;
@@ -138,6 +134,96 @@ impl Config {
                 .with_context(|| format!("writing default {}", path.display()))?;
             Ok(c)
         }
+    }
+}
+
+/// Writes `text` to a per-process temp file next to `path`, then renames it over `path`.
+/// The overlay and the settings window are separate processes, hence the pid in the name.
+fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("replacing {}", path.display()));
+    }
+    Ok(())
+}
+
+/// `config.toml` shared by the overlay and the settings window (separate processes).
+/// Rule for both: call `refresh()` before applying a user edit, then edit `cfg`, then `save()`.
+pub struct SharedConfig {
+    pub cfg: Config,
+    path: std::path::PathBuf,
+    /// The exact text of the file as last read or written by us.
+    last: Option<String>,
+    /// The file on disk does not parse: never save over it until it does again.
+    broken: bool,
+}
+
+impl SharedConfig {
+    pub fn load(path: &Path) -> anyhow::Result<SharedConfig> {
+        let cfg = Config::load_or_create(path)?;
+        Ok(SharedConfig {
+            cfg,
+            path: path.to_path_buf(),
+            last: std::fs::read_to_string(path).ok(),
+            broken: false,
+        })
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// Re-reads the file (small, cheap) and applies it if its text changed since we last
+    /// read or wrote it. Returns true when `cfg` was replaced by a different value.
+    pub fn refresh(&mut self) -> bool {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(t) => t,
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    // Deleted: nothing to protect; the next save() recreates it.
+                    self.last = None;
+                    self.broken = false;
+                }
+                return false;
+            }
+        };
+        if self.last.as_deref() == Some(text.as_str()) {
+            return false;
+        }
+        let parsed = toml::from_str::<Config>(&text).map_err(anyhow::Error::from);
+        self.last = Some(text);
+        match parsed {
+            Ok(c) => {
+                self.broken = false;
+                if c != self.cfg {
+                    self.cfg = c;
+                    return true;
+                }
+                false
+            }
+            Err(e) => {
+                if !self.broken {
+                    log::warn!(
+                        "{} changed but does not parse ({e:#}); keeping the previous settings",
+                        self.path.display()
+                    );
+                }
+                self.broken = true;
+                false
+            }
+        }
+    }
+    pub fn save(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.broken,
+            "{} does not parse; not overwriting it (fix or delete it)",
+            self.path.display()
+        );
+        let text = toml::to_string_pretty(&self.cfg)?;
+        write_atomic(&self.path, &text)?;
+        self.last = Some(text);
+        Ok(())
     }
 }
 
@@ -182,5 +268,74 @@ mod tests {
         std::fs::write(&p, "this is = = not toml").unwrap();
         let e = format!("{:#}", Config::load_or_create(&p).unwrap_err());
         assert!(e.contains(&p.display().to_string()), "{e}");
+    }
+    fn tmp_cfg(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("arcov-shared-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.toml")
+    }
+    #[test]
+    fn shared_config_ignores_own_save_and_sees_external_write() {
+        let p = tmp_cfg("echo");
+        let mut a = SharedConfig::load(&p).unwrap();
+        assert!(!a.refresh(), "fresh load: nothing changed");
+        a.cfg.map_keys = vec!["Mouse4".into()];
+        a.save().unwrap();
+        assert!(!a.refresh(), "own save must not echo back");
+        // another process edits the file
+        let mut b = SharedConfig::load(&p).unwrap();
+        assert_eq!(b.cfg.map_keys, vec!["Mouse4".to_string()]);
+        b.cfg.map_keys = vec!["M".into(), "Mouse5".into()];
+        b.save().unwrap();
+        assert!(a.refresh());
+        assert_eq!(a.cfg.map_keys, vec!["M".to_string(), "Mouse5".to_string()]);
+        assert!(!a.refresh());
+    }
+    #[test]
+    fn save_uses_per_process_temp_and_cleans_up_on_failure() {
+        let p = tmp_cfg("tmpclean");
+        // A directory at the target makes the final rename fail.
+        std::fs::create_dir_all(&p).unwrap();
+        assert!(Config::default().save(&p).is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let ok = tmp_cfg("tmpname");
+        Config::default().save(&ok).unwrap();
+        assert!(ok.exists());
+        assert_eq!(std::fs::read_dir(ok.parent().unwrap()).unwrap().count(), 1);
+    }
+    #[test]
+    fn shared_config_detects_same_length_rewrites() {
+        let p = tmp_cfg("samelen");
+        let mut a = SharedConfig::load(&p).unwrap();
+        let mut b = SharedConfig::load(&p).unwrap();
+        a.cfg.map_keys = vec!["Mouse4".into()];
+        a.save().unwrap();
+        b.cfg.map_keys = vec!["Mouse5".into()];
+        b.save().unwrap();
+        assert!(a.refresh(), "same-length different content must be seen");
+        assert_eq!(a.cfg.map_keys, vec!["Mouse5".to_string()]);
+        a.cfg.map_keys = vec!["Mouse6".into()];
+        a.save().unwrap();
+        assert!(b.refresh());
+        assert_eq!(b.cfg.map_keys, vec!["Mouse6".to_string()]);
+    }
+    #[test]
+    fn shared_config_does_not_overwrite_a_broken_file() {
+        let p = tmp_cfg("broken");
+        let mut a = SharedConfig::load(&p).unwrap();
+        std::fs::write(&p, "map_keys = [ broken").unwrap();
+        assert!(!a.refresh(), "unparsable file is not applied");
+        assert!(a.save().is_err(), "must not clobber a hand edit");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "map_keys = [ broken");
+        std::fs::write(&p, "map_keys = [\"Mouse5\"]\n").unwrap();
+        assert!(a.refresh());
+        assert_eq!(a.cfg.map_keys, vec!["Mouse5".to_string()]);
+        a.save().unwrap();
     }
 }

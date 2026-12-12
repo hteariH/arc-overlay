@@ -51,10 +51,30 @@ fn main() {
     let base = pick_base(&exe_dir, std::env::current_dir().ok().as_deref(), |p| {
         p.exists()
     });
-    let log_path = base.join("arc-overlay.log");
-    // Keep the previous run's log (also the one from before a relaunch).
-    let _ = std::fs::rename(&log_path, base.join("arc-overlay.log.prev"));
-    let log_ok = match std::fs::File::create(&log_path) {
+    let settings = std::env::args().any(|a| a == "--settings");
+    // The settings window is a separate process with its own log.
+    let stem = if settings {
+        "arc-overlay-settings"
+    } else {
+        "arc-overlay"
+    };
+    let log_path = base.join(format!("{stem}.log"));
+    let log_file = if settings {
+        // Appended so a duplicate launch (it exits right after focusing the first window)
+        // does not displace the running instance's log; only an oversized log is rotated.
+        if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 1024 * 1024) {
+            let _ = std::fs::rename(&log_path, base.join(format!("{stem}.log.prev")));
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+    } else {
+        // Keep the previous run's log (also the one from before a relaunch).
+        let _ = std::fs::rename(&log_path, base.join(format!("{stem}.log.prev")));
+        std::fs::File::create(&log_path)
+    };
+    let log_ok = match log_file {
         Ok(f) => {
             simplelog::WriteLogger::init(log::LevelFilter::Info, Default::default(), f).is_ok()
         }
@@ -86,11 +106,19 @@ fn main() {
         default_hook(info);
     }));
     log::info!(
-        "arc-overlay {} starting in {}",
+        "arc-overlay {}{} starting in {}",
+        if settings { "settings " } else { "" },
         env!("CARGO_PKG_VERSION"),
         base.display()
     );
-    match std::panic::catch_unwind(|| arc_overlay::app::run(&base)) {
+    let result = std::panic::catch_unwind(|| {
+        if settings {
+            arc_overlay::settings::run(&base)
+        } else {
+            arc_overlay::app::run(&base)
+        }
+    });
+    match result {
         Ok(Ok(())) => {}
         Ok(Err(e)) => fatal(&format!("{e:#}"), &log_path, log_ok),
         Err(_) => fatal(
