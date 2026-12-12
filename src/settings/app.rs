@@ -178,6 +178,7 @@ impl SettingsApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let mut shown = false;
                 for cat in MENU_ORDER {
                     let ids: Vec<EntryId> = self
                         .legend
@@ -186,8 +187,12 @@ impl SettingsApp {
                         .filter(|&id| matches(&self.legend.entries[id].name, &self.query))
                         .collect();
                     if !ids.is_empty() {
+                        shown = true;
                         self.category_section(ui, cat, &ids, &mut changes);
                     }
+                }
+                if !shown {
+                    ui.weak("No markers match");
                 }
             });
         for change in changes {
@@ -272,7 +277,7 @@ impl SettingsApp {
                 ui.label("(none — map detection only by screen)");
             }
             for name in keys {
-                if ui.small_button(format!("{name} ✕")).clicked() {
+                if ui.small_button(format!("{name} \u{00d7}")).clicked() {
                     self.edit(|c, _| c.map_keys = toggle_key(&c.map_keys, &name, false));
                 }
             }
