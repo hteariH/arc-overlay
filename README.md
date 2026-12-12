@@ -35,7 +35,8 @@ from screenshots and streams.
 
 ## Tray menu and hotkeys
 
-Right-click the tray icon for a MetaForge-style menu: **Overlay** on/off; one submenu per category
+Right-click the tray icon for a MetaForge-style menu: **Settings…** (first item; double-clicking the
+tray icon does the same), **Overlay** on/off; one submenu per category
 (Containers, Locations, Quests, ARC, Nature, Events) with a **Show <category>** master switch, **All** /
 **None**, and a check mark per subcategory; **Map key** (check **M**, **Mouse back (Mouse4)** and/or
 **Mouse forward (Mouse5)**; applied immediately and saved as `map_keys`; other keys set in
@@ -56,6 +57,22 @@ choices are saved in `config.toml` and restored on the next start. Hotkeys (chan
 | `Ctrl+F12` | debug line |
 
 Exit via tray menu -> Exit.
+
+## Settings window
+
+Open it with the tray item **Settings…** or a double click on the tray icon. It runs as a separate
+process (`arc-overlay.exe --settings`), has its own log (`arc-overlay-settings.log`), and only one
+window exists at a time (starting it again focuses the open one). It contains:
+
+- **Show overlay** on/off.
+- **Map key**: a chip per key. Click a chip to remove it; **+ Add…** records the next key or mouse
+  side button (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Tab`, `Space`, `Mouse4`, `Mouse5`; `Esc` cancels).
+- **Update map data** (progress is shown in the tray tooltip) and **Open data folder**.
+- Marker categories with their icons, **All** / **None** per category and a search box.
+
+Changes apply immediately: the overlay picks up `show` and `map_keys` from `config.toml` on the fly,
+including hand edits. Other fields still need a restart. A `config.toml` that does not parse is never
+overwritten.
 
 ## Files
 

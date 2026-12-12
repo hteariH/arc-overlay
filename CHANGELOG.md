@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Settings window (`arc-overlay.exe --settings`, opened from the tray **Settings…** item or a double
+  click on the tray icon): show overlay, map keys, update map data, open data folder, marker
+  categories with icons, All / None and search. Only one window at a time.
+- Map keys can be recorded in the settings window (**+ Add…** takes the next key or mouse side
+  button; Esc cancels) and removed from their chips.
+- `show` and `map_keys` in `config.toml` are reloaded live, including hand edits; other fields still
+  need a restart. A `config.toml` that does not parse is never overwritten.
 - Tray submenu **Map key**: choose M, Mouse back (Mouse4) and/or Mouse forward (Mouse5) as the
   map-key trigger. Applied live (Raw Input re-registered, mouse only listened to while a mouse
   button is selected) and saved in `config.toml`; other `map_keys` entries are kept.
