@@ -17,6 +17,7 @@ pub mod overlay;
 pub mod project;
 pub mod render;
 pub mod selection;
+pub mod settings;
 pub mod sprites;
 pub mod text;
 pub mod tray;
