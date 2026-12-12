@@ -60,8 +60,11 @@ fn main() {
     };
     let log_path = base.join(format!("{stem}.log"));
     let log_file = if settings {
-        // Appended, never rotated: a duplicate launch must not displace the running
-        // instance's log (it exits right after logging that it focused the first one).
+        // Appended so a duplicate launch (it exits right after focusing the first window)
+        // does not displace the running instance's log; only an oversized log is rotated.
+        if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 1024 * 1024) {
+            let _ = std::fs::rename(&log_path, base.join(format!("{stem}.log.prev")));
+        }
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)

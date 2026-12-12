@@ -61,6 +61,10 @@ impl Selection {
         self.categories.insert(cat.to_string(), v);
     }
 
+    pub fn set_category(&mut self, cat: &str, on: bool) {
+        self.categories.insert(cat.to_string(), on);
+    }
+
     pub fn entry_on(&self, id: EntryId) -> bool {
         self.entries.get(id).is_some_and(|e| e.2)
     }
@@ -68,6 +72,13 @@ impl Selection {
     pub fn set_entry(&mut self, id: EntryId, on: bool) {
         if let Some(e) = self.entries.get_mut(id) {
             e.2 = on;
+        }
+    }
+
+    /// Sets exactly the listed entries (e.g. those currently shown after filtering).
+    pub fn set_entries(&mut self, ids: &[EntryId], on: bool) {
+        for &id in ids {
+            self.set_entry(id, on);
         }
     }
 
@@ -86,7 +97,7 @@ impl Selection {
     }
 
     /// Serialisable state. A category whose present entries are all on (and whose loaded list
-    /// named no absent keys) is stored as ["*"] so subcategories that appear later (new quests)
+    /// was absent or already contained "*") is stored as ["*"] so subcategories that appear later (new quests)
     /// are shown too. Keys loaded from the config that are not present this run are kept, and a
     /// category with no present entries is written back untouched (or left absent) so defaults
     /// and earlier choices still apply once its data is loaded.
@@ -105,7 +116,14 @@ impl Selection {
                     extras.push(k.to_string());
                 }
             }
-            let mut list: Vec<String> = if of.iter().all(|e| e.2) {
+            // "*" only if this process may speak for the whole category: the loaded list was
+            // absent or already "*". An explicit list may come from a process with a bigger
+            // legend, so names stay explicit and cannot re-enable entries it turned off.
+            let may_star = match self.loaded.get(c) {
+                None => true,
+                Some(l) => l.iter().any(|k| k.trim() == "*"),
+            };
+            let mut list: Vec<String> = if may_star && of.iter().all(|e| e.2) {
                 vec!["*".to_string()]
             } else {
                 of.iter().filter(|e| e.2).map(|e| e.1.clone()).collect()
@@ -223,8 +241,8 @@ mod tests {
         let c = &out.subcategories["containers"];
         assert!(c.contains(&"not_in_data".to_string()), "{c:?}");
         assert!(
-            c.contains(&"*".to_string()),
-            "all present entries on: {c:?}"
+            c.contains(&"weapon_case".to_string()) && c.contains(&"hurricane_cache".to_string()),
+            "all present entries on, loaded list explicit: {c:?}"
         );
         s.set_entry(id(&l, "containers", "weapon_case"), false);
         let c2 = &s.to_show().subcategories["containers"];
@@ -240,6 +258,49 @@ mod tests {
         // and it round-trips: absent keys still there after another save
         let again = Selection::new(&out, &l).to_show();
         assert!(again.subcategories["containers"].contains(&"not_in_data".to_string()));
+    }
+
+    #[test]
+    fn no_star_when_loaded_list_was_explicit() {
+        let l = legend();
+        let mut show = Show::default();
+        show.subcategories.insert(
+            "containers".into(),
+            vec![
+                "weapon_case".into(),
+                "hurricane_cache".into(),
+                "other_only".into(),
+            ],
+        );
+        let mut s = Selection::new(&show, &l);
+        s.set_all("containers", true);
+        let c = &s.to_show().subcategories["containers"];
+        assert!(!c.contains(&"*".to_string()), "{c:?}");
+        assert!(c.contains(&"weapon_case".to_string()), "{c:?}");
+        assert!(c.contains(&"hurricane_cache".to_string()), "{c:?}");
+        assert!(c.contains(&"other_only".to_string()), "{c:?}");
+        // a loaded "*" still collapses
+        show.subcategories
+            .insert("containers".into(), vec!["*".into()]);
+        let c = &Selection::new(&show, &l).to_show().subcategories["containers"];
+        assert_eq!(c, &vec!["*".to_string()]);
+    }
+
+    #[test]
+    fn set_category_sets_and_set_entries_is_scoped() {
+        let l = legend();
+        let mut s = Selection::new(&Show::default(), &l);
+        s.set_category("arc", false);
+        s.set_category("arc", false);
+        assert!(!s.category_on("arc"));
+        s.set_category("arc", true);
+        assert!(s.category_on("arc"));
+        let a = id(&l, "containers", "weapon_case");
+        let b = id(&l, "containers", "hurricane_cache");
+        s.set_entries(&[a], true);
+        assert!(s.entry_on(a) && s.entry_on(b));
+        s.set_entries(&[a], false);
+        assert!(!s.entry_on(a) && s.entry_on(b), "only listed ids change");
     }
 
     #[test]

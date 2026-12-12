@@ -28,8 +28,8 @@ const COLUMN_WIDTH: f32 = 260.0;
 
 /// A change requested by the marker list, applied after drawing.
 enum Change {
-    ToggleCategory(String),
-    SetAll(String, bool),
+    SetCategory(String, bool),
+    SetEntries(Vec<EntryId>, bool),
     Entry(EntryId, bool),
 }
 
@@ -101,10 +101,17 @@ impl SettingsApp {
     /// The only way edits are applied: reload, change, write back.
     pub fn edit(&mut self, f: impl FnOnce(&mut Config, &mut Selection)) {
         self.refresh();
+        let before = self.shared.cfg.clone();
         f(&mut self.shared.cfg, &mut self.sel);
         self.shared.cfg.show = self.sel.to_show();
-        if let Err(e) = self.shared.save() {
-            self.status = format!("Cannot save: {e:#}");
+        match self.shared.save() {
+            Ok(()) => self.status.clear(),
+            Err(e) => {
+                // Do not keep showing state that is not on disk.
+                self.shared.cfg = before;
+                self.sel = Selection::new(&self.shared.cfg.show, &self.legend);
+                self.status = format!("Cannot save: {e:#}");
+            }
         }
     }
 
@@ -197,8 +204,8 @@ impl SettingsApp {
             });
         for change in changes {
             match change {
-                Change::ToggleCategory(c) => self.edit(|_, s| s.toggle_category(&c)),
-                Change::SetAll(c, on) => self.edit(|_, s| s.set_all(&c, on)),
+                Change::SetCategory(c, on) => self.edit(|_, s| s.set_category(&c, on)),
+                Change::SetEntries(ids, on) => self.edit(|_, s| s.set_entries(&ids, on)),
                 Change::Entry(id, on) => self.edit(|_, s| s.set_entry(id, on)),
             }
         }
@@ -227,13 +234,13 @@ impl SettingsApp {
             .show_header(ui, |ui| {
                 let mut on = cat_on;
                 if ui.checkbox(&mut on, title).changed() {
-                    changes.push(Change::ToggleCategory(cat.to_string()));
+                    changes.push(Change::SetCategory(cat.to_string(), on));
                 }
                 if ui.small_button("All").clicked() {
-                    changes.push(Change::SetAll(cat.to_string(), true));
+                    changes.push(Change::SetEntries(ids.to_vec(), true));
                 }
                 if ui.small_button("None").clicked() {
-                    changes.push(Change::SetAll(cat.to_string(), false));
+                    changes.push(Change::SetEntries(ids.to_vec(), false));
                 }
             })
             .body(|ui| {
@@ -296,7 +303,8 @@ impl SettingsApp {
         ui.horizontal(|ui| {
             if ui.button("Update map data").clicked() {
                 self.status = match ipc::signal(ipc::UPDATE_EVENT) {
-                    Ok(true) => "Update requested — progress is in the tray tooltip".to_string(),
+                    Ok(true) => "Update requested — progress is in the tray tooltip; reopen Settings afterwards to see new markers"
+                        .to_string(),
                     Ok(false) => "Overlay is not running".to_string(),
                     Err(e) => format!("Cannot reach the overlay: {e:#}"),
                 };

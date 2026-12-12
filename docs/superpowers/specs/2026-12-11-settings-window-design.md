@@ -28,8 +28,9 @@ side button as the map key.
 - **Esc cancels recording**; Esc cannot be recorded from the window (it can still be written
   in `config.toml` by hand). No extra dropdown.
 - **UI language: English**, consistent with the tray menu.
-- **Only `show` and `map_keys` are applied live** when the overlay sees `config.toml` change.
-  Other fields (intervals, regions, marker size, hotkeys) still need a restart, as today.
+- **Applied live** when the overlay sees `config.toml` change: `show`, `map_keys`,
+  `detect_interval_ms_closed`, `detect_interval_ms_open`, `blind_detect`. Regions, hotkeys and
+  marker size still need a restart, as today.
 
 ## Components
 

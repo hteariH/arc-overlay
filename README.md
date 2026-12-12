@@ -70,15 +70,18 @@ window exists at a time (starting it again focuses the open one). It contains:
 - **Update map data** (progress is shown in the tray tooltip) and **Open data folder**.
 - Marker categories with their icons, **All** / **None** per category and a search box.
 
-Changes apply immediately: the overlay picks up `show` and `map_keys` from `config.toml` on the fly,
-including hand edits. Other fields still need a restart. A `config.toml` that does not parse is never
+Changes apply immediately: the overlay picks up `show`, `map_keys`, `detect_interval_ms_closed`,
+`detect_interval_ms_open` and `blind_detect` from `config.toml` on the fly, including hand edits.
+Regions, hotkeys and marker size still need a restart. A `config.toml` that does not parse is never
 overwritten.
 
 ## Files
 
 Base directory: the exe's folder. Only if that has no `data/` and the current working directory
 does (development via `cargo run`) is the working directory used. The base directory holds `data/`,
-`config.toml` and the log `arc-overlay.log` (overwritten on each start). If startup fails, an error
+`config.toml`, the log `arc-overlay.log` (overwritten on each start) and the settings window's log
+`arc-overlay-settings.log` (appended; renamed to `arc-overlay-settings.log.prev` at start once it
+exceeds 1 MiB). If startup fails, an error
 box shows the reason and the log path.
 
 ## Build from source

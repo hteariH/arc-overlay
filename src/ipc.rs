@@ -8,7 +8,10 @@ use windows::{
             CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent,
             WaitForSingleObject,
         },
-        UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow},
+        UI::WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow, FindWindowW, SW_RESTORE, SetForegroundWindow,
+            ShowWindow,
+        },
     },
     core::HSTRING,
 };
@@ -107,6 +110,10 @@ pub fn focus_window(title: &str) -> bool {
 /// Starts `arc-overlay.exe --settings` next to the data.
 pub fn spawn_settings(base: &Path) -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("current_exe")?;
+    // The new instance may call SetForegroundWindow on an already open settings window;
+    // Windows only allows that if we (the foreground-owning process) permit it. Best effort.
+    // SAFETY: plain Win32 call without pointers.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     std::process::Command::new(&exe)
         .arg("--settings")
         .current_dir(base)

@@ -60,10 +60,20 @@ pub fn has_key(keys: &[String], canonical: &str) -> bool {
 }
 
 /// `keys` with `canonical` switched on or off. Off removes every alias of that key; on appends
-/// the canonical name unless already present. Other entries (even unparseable ones) are kept.
+/// the canonical name unless already present. Other entries (even unparseable ones) are kept; an unparseable `canonical` is
+/// removed by case-insensitive name.
 pub fn toggle_key(keys: &[String], canonical: &str, on: bool) -> Vec<String> {
     let Some(vk) = parse_key(canonical) else {
-        return keys.to_vec();
+        if on {
+            return keys.to_vec();
+        }
+        // Hand-typed name that does not parse: remove the entries spelled the same.
+        let name = canonical.trim();
+        return keys
+            .iter()
+            .filter(|k| !k.trim().eq_ignore_ascii_case(name))
+            .cloned()
+            .collect();
     };
     let mut out: Vec<String> = keys
         .iter()
@@ -188,6 +198,13 @@ mod tests {
         assert_eq!(toggle_key(&v(&["M"]), "M", false), v(&[]));
         assert_eq!(toggle_key(&v(&["bogus", "M"]), "M", false), v(&["bogus"]));
         assert_eq!(toggle_key(&v(&["bogus"]), "Mouse5", false), v(&["bogus"]));
+    }
+
+    #[test]
+    fn toggle_off_removes_unparseable_entry_by_name() {
+        assert_eq!(toggle_key(&v(&["M", " Ctrl "]), "ctrl", false), v(&["M"]));
+        assert_eq!(toggle_key(&v(&["bogus"]), "bogus", false), v(&[]));
+        assert_eq!(toggle_key(&v(&["bogus"]), "bogus", true), v(&["bogus"]));
     }
 
     #[test]
