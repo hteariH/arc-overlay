@@ -9,6 +9,7 @@ use crate::{
     mapkeys,
     selection::Selection,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -26,6 +27,7 @@ pub enum TrayAction {
     SetMapKey(String, bool),
     UpdateData,
     OpenDataFolder,
+    OpenSettings,
     Exit,
 }
 
@@ -51,6 +53,7 @@ pub fn menu_id(a: &TrayAction) -> String {
         TrayAction::SetMapKey(k, _) => format!("mapkey:{k}"),
         TrayAction::UpdateData => "update-data".into(),
         TrayAction::OpenDataFolder => "open-data".into(),
+        TrayAction::OpenSettings => "settings".into(),
         TrayAction::Exit => "exit".into(),
     }
 }
@@ -62,6 +65,7 @@ pub fn parse_menu_id(id: &str, checked: bool) -> Option<TrayAction> {
         "debug" => TrayAction::ToggleDebug,
         "update-data" => TrayAction::UpdateData,
         "open-data" => TrayAction::OpenDataFolder,
+        "settings" => TrayAction::OpenSettings,
         "exit" => TrayAction::Exit,
         _ => {
             let (kind, rest) = id.split_once(':')?;
@@ -137,6 +141,9 @@ fn label(text: &str, hotkey: Option<&String>) -> String {
     }
 }
 
+/// Set by the tray icon's double click; consumed by `Tray::poll`.
+static SETTINGS_REQUESTED: AtomicBool = AtomicBool::new(false);
+
 pub struct Tray {
     icon: TrayIcon,
     checks: Vec<(String, CheckMenuItem)>,
@@ -161,6 +168,13 @@ impl Tray {
             item
         };
         let menu = Menu::new();
+        menu.append(&MenuItem::with_id(
+            MenuId::new(menu_id(&TrayAction::OpenSettings)),
+            "Settings\u{2026}",
+            true,
+            None,
+        ))?;
+        menu.append(&PredefinedMenuItem::separator())?;
         let overlay = check(
             menu_id(&TrayAction::ToggleOverlay),
             label("Overlay", Some(&hotkeys.toggle_overlay)),
@@ -231,8 +245,13 @@ impl Tray {
             None,
         ))?;
 
-        // Nobody reads tray mouse events; drop them instead of letting the global channel grow.
-        TrayIconEvent::set_event_handler(Some(|_| {}));
+        // Only a double click matters; every other icon event is dropped instead of letting the
+        // global channel grow.
+        TrayIconEvent::set_event_handler(Some(|ev| {
+            if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
+                SETTINGS_REQUESTED.store(true, Ordering::Relaxed);
+            }
+        }));
 
         let (rgba, w, h) = tray_icon_rgba();
         let icon = TrayIconBuilder::new()
@@ -250,6 +269,9 @@ impl Tray {
     /// Pending menu clicks as actions.
     pub fn poll(&self) -> Vec<TrayAction> {
         let mut out = Vec::new();
+        if SETTINGS_REQUESTED.swap(false, Ordering::Relaxed) {
+            out.push(TrayAction::OpenSettings);
+        }
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             let id = ev.id.as_ref();
             let checked = self
@@ -312,6 +334,7 @@ mod tests {
             TrayAction::SetMapKey("Mouse4".into(), false),
             TrayAction::UpdateData,
             TrayAction::OpenDataFolder,
+            TrayAction::OpenSettings,
             TrayAction::Exit,
         ] {
             assert_eq!(parse_menu_id(&menu_id(&a), false), Some(a));
@@ -331,6 +354,10 @@ mod tests {
         assert_eq!(
             menu_id(&TrayAction::SetMapKey("M".into(), true)),
             "mapkey:M"
+        );
+        assert_eq!(
+            parse_menu_id("settings", false),
+            Some(TrayAction::OpenSettings)
         );
         assert_eq!(parse_menu_id("entry:x", true), None);
         assert_eq!(parse_menu_id("bogus", true), None);

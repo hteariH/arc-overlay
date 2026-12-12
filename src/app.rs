@@ -1,11 +1,12 @@
 use crate::{
     capture::Capturer,
     catalog::{Catalog, Legend},
-    config::{Config, Regions},
+    config::{Regions, SharedConfig},
     detector::{Detection, Detector},
     fetch::{self, HttpTileSource},
     geom::{CoordMap, Rect},
     hotkeys::Hotkeys,
+    ipc,
     mapkeys::{self, Burst},
     maps, markers,
     overlay::Overlay,
@@ -186,8 +187,7 @@ fn apply_map_keys(overlay: &Overlay, map_keys: &[String], startup: bool) {
 }
 
 pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
-    let cfg_path = exe_dir.join("config.toml");
-    let mut cfg = Config::load_or_create(&cfg_path)?;
+    let mut shared = SharedConfig::load(&exe_dir.join("config.toml"))?;
     let data = exe_dir.join("data");
     log::info!(
         "loading map data from {} (takes a few seconds)...",
@@ -228,8 +228,8 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     log::info!("map data loaded in {:.1?}", t_load.elapsed());
     let mut overlay = Overlay::new()?;
     let (w, h) = overlay.size();
-    let regions = scale_regions(&cfg.regions, w as f64, h as f64);
-    let hotkeys = Hotkeys::register(&cfg)?;
+    let regions = scale_regions(&shared.cfg.regions, w as f64, h as f64);
+    let hotkeys = Hotkeys::register(&shared.cfg)?;
     // Without maps nothing can be detected, so don't capture the screen at all.
     let has_maps = !detector.loaded_maps().is_empty();
     let mut capturer: Option<Capturer> = if has_maps {
@@ -244,9 +244,9 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let sprites = Sprites::build(
         &legend,
         &data.join("icons"),
-        cfg.marker_size() * h as f32 / 2160.0,
+        shared.cfg.marker_size() * h as f32 / 2160.0,
     );
-    let mut sel = Selection::new(&cfg.show, &legend);
+    let mut sel = Selection::new(&shared.cfg.show, &legend);
     let mut debug = false;
     let mut view: Option<MapView> = None;
     let mut hint: Option<String> = None;
@@ -255,7 +255,13 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     let mut last_ms = 0u128;
     let mut unknown_streak = 0u32;
     // Created on this thread: `overlay.pump()` dispatches the tray window's messages.
-    let tray = match Tray::new(&legend, &sel, debug, &cfg.hotkeys, &cfg.map_keys) {
+    let tray = match Tray::new(
+        &legend,
+        &sel,
+        debug,
+        &shared.cfg.hotkeys,
+        &shared.cfg.map_keys,
+    ) {
         Ok(t) => Some(t),
         Err(e) => {
             log::warn!("tray unavailable: {e:#} (hotkeys still work)");
@@ -264,8 +270,8 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     };
     detector.enable_tab_learning(data.join("map_tab_learned.png"));
     let mut burst = Burst::default();
-    log::info!("map keys: {:?}", cfg.map_keys);
-    apply_map_keys(&overlay, &cfg.map_keys, true);
+    log::info!("map keys: {:?}", shared.cfg.map_keys);
+    apply_map_keys(&overlay, &shared.cfg.map_keys, true);
     let mut tip_map: Option<&'static str> = None;
     let mut download: Option<Download> = None;
     let mut relaunch = false;
@@ -275,14 +281,54 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             t.set_updating(true);
         }
     }
+    let update_event = match ipc::NamedEvent::create(ipc::UPDATE_EVENT) {
+        Ok(e) => Some(e),
+        Err(e) => {
+            log::warn!("settings update event unavailable: {e:#}");
+            None
+        }
+    };
+    let mut last_cfg_check = Instant::now();
     log::info!("running: {}x{}, maps {:?}", w, h, detector.loaded_maps());
 
     while overlay.pump() {
-        let actions = hotkeys
+        if last_cfg_check.elapsed() >= CONFIG_POLL {
+            last_cfg_check = Instant::now();
+            if apply_external_config(
+                &mut shared,
+                &legend,
+                &mut sel,
+                &overlay,
+                tray.as_ref(),
+                debug,
+            ) {
+                dirty = true;
+                next = Instant::now();
+            }
+        }
+        if update_event.as_ref().is_some_and(ipc::NamedEvent::take) {
+            log::info!("settings window: updating map data");
+            begin_update(&mut download, &data, tray.as_ref());
+        }
+        let actions: Vec<TrayAction> = hotkeys
             .poll()
             .into_iter()
             .map(TrayAction::from)
-            .chain(tray.as_ref().map(Tray::poll).unwrap_or_default());
+            .chain(tray.as_ref().map(Tray::poll).unwrap_or_default())
+            .collect();
+        if !actions.is_empty()
+            && apply_external_config(
+                &mut shared,
+                &legend,
+                &mut sel,
+                &overlay,
+                tray.as_ref(),
+                debug,
+            )
+        {
+            dirty = true;
+            next = Instant::now();
+        }
         let mut exit = false;
         for a in actions {
             let mut changed = true;
@@ -299,17 +345,21 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 TrayAction::SetEntry(i, on) => sel.set_entry(i, on),
                 TrayAction::SetAll(c, on) => sel.set_all(&c, on),
                 TrayAction::SetMapKey(k, on) => {
-                    cfg.map_keys = mapkeys::toggle_key(&cfg.map_keys, &k, on);
-                    log::info!("map keys: {:?}", cfg.map_keys);
-                    apply_map_keys(&overlay, &cfg.map_keys, false);
+                    shared.cfg.map_keys = mapkeys::toggle_key(&shared.cfg.map_keys, &k, on);
+                    log::info!("map keys: {:?}", shared.cfg.map_keys);
+                    apply_map_keys(&overlay, &shared.cfg.map_keys, false);
                 }
                 TrayAction::UpdateData => {
                     changed = false;
-                    if download.is_none() {
-                        log::info!("tray: updating map data");
-                        download = Some(start_download(&data));
+                    log::info!("tray: updating map data");
+                    begin_update(&mut download, &data, tray.as_ref());
+                }
+                TrayAction::OpenSettings => {
+                    changed = false;
+                    if let Err(e) = ipc::spawn_settings(exe_dir) {
+                        log::warn!("cannot open settings: {e:#}");
                         if let Some(t) = &tray {
-                            t.set_updating(true);
+                            t.set_tooltip("arc-overlay \u{2014} cannot open settings");
                         }
                     }
                 }
@@ -325,13 +375,13 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                 }
             }
             if changed {
-                cfg.show = sel.to_show();
-                if let Err(e) = cfg.save(&cfg_path) {
-                    log::warn!("cannot save {}: {e:#}", cfg_path.display());
+                shared.cfg.show = sel.to_show();
+                if let Err(e) = shared.save() {
+                    log::warn!("cannot save {}: {e:#}", shared.path().display());
                 }
             }
             if let Some(t) = &tray {
-                t.sync(&sel, debug, &cfg.map_keys);
+                t.sync(&sel, debug, &shared.cfg.map_keys);
             }
             dirty = true;
         }
@@ -448,7 +498,7 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
                     &screen,
                     &regions,
                     mapkeys::blind_allowed(
-                        cfg.blind_detect,
+                        shared.cfg.blind_detect,
                         burst.active(Instant::now()),
                         view.is_some(),
                     ),
@@ -481,14 +531,16 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
             // Unrecognised map: a full scan of every map; retry at a slower pace than tracking,
             // backing off while it stays unrecognised (e.g. underground layers).
             let interval = if burst.active(Instant::now()) && view.is_none() {
-                cfg.detect_interval_ms_open
+                shared
+                    .cfg
+                    .detect_interval_ms_open
                     .max(mapkeys::BURST_MIN_INTERVAL_MS)
             } else if view.is_some() || (open_before && hint.is_none()) {
-                cfg.detect_interval_ms_open
+                shared.cfg.detect_interval_ms_open
             } else if hint.is_some() {
-                unknown_retry_ms(unknown_streak).max(cfg.detect_interval_ms_open)
+                unknown_retry_ms(unknown_streak).max(shared.cfg.detect_interval_ms_open)
             } else {
-                cfg.detect_interval_ms_closed
+                shared.cfg.detect_interval_ms_closed
             };
             next = Instant::now() + Duration::from_millis(interval);
         }
@@ -539,9 +591,9 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     if let Some(dl) = &download {
         dl.cancel.store(true, Ordering::Relaxed);
     }
-    cfg.show = sel.to_show();
-    if let Err(e) = cfg.save(&cfg_path) {
-        log::warn!("cannot save {}: {e:#}", cfg_path.display());
+    shared.cfg.show = sel.to_show();
+    if let Err(e) = shared.save() {
+        log::warn!("cannot save {}: {e:#}", shared.path().display());
     }
     if relaunch {
         // Release the overlay window, tray icon, hotkeys and capture session first so the new
@@ -555,6 +607,45 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// How often `config.toml` is checked for edits by another process.
+const CONFIG_POLL: Duration = Duration::from_millis(500);
+
+/// Starts a map-data download unless one is already running.
+fn begin_update(download: &mut Option<Download>, data: &Path, tray: Option<&Tray>) {
+    if download.is_none() {
+        *download = Some(start_download(data));
+        if let Some(t) = tray {
+            t.set_updating(true);
+        }
+    }
+}
+
+/// Picks up `config.toml` changes made by another process (the settings window): the shown
+/// selection and map keys. True when something was applied.
+fn apply_external_config(
+    shared: &mut SharedConfig,
+    legend: &Legend,
+    sel: &mut Selection,
+    overlay: &Overlay,
+    tray: Option<&Tray>,
+    debug: bool,
+) -> bool {
+    let old_keys = shared.cfg.map_keys.clone();
+    if !shared.refresh() {
+        return false;
+    }
+    *sel = Selection::new(&shared.cfg.show, legend);
+    if shared.cfg.map_keys != old_keys {
+        log::info!("map keys: {:?}", shared.cfg.map_keys);
+        apply_map_keys(overlay, &shared.cfg.map_keys, false);
+    }
+    if let Some(t) = tray {
+        t.sync(sel, debug, &shared.cfg.map_keys);
+    }
+    log::info!("config.toml changed on disk; applied show + map_keys");
+    true
 }
 
 fn relaunch_self(exe_dir: &Path) -> anyhow::Result<()> {
@@ -609,6 +700,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::config::Config;
 
     #[test]
     fn scale_regions_scales_all_rects() {
