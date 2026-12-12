@@ -648,7 +648,7 @@ fn apply_external_config(
     if let Some(t) = tray {
         t.sync(sel, debug, &shared.cfg.map_keys);
     }
-    log::info!("config.toml changed on disk; applied show + map_keys");
+    log::info!("config.toml changed on disk; applied live settings");
     true
 }
 
