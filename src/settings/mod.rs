@@ -2,6 +2,7 @@
 //! overlay only through `config.toml` and a named event.
 
 pub mod app;
+pub mod filter;
 pub mod keys;
 
 use std::path::Path;

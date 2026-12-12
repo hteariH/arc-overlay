@@ -5,18 +5,33 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Event, Key};
+use eframe::egui::{self, Event, Key, TextureHandle, collapsing_header::CollapsingState};
 
-use super::keys::{button_name, key_name};
+use super::{
+    filter::matches,
+    keys::{button_name, key_name},
+};
 use crate::{
-    catalog::Legend,
+    catalog::{EntryId, Legend, MENU_ORDER},
     config::{Config, SharedConfig},
     ipc,
     mapkeys::toggle_key,
     selection::Selection,
+    sprites::{build_sprite, load_icon},
 };
 
 const REFRESH_EVERY: Duration = Duration::from_millis(500);
+/// Marker sprites are rendered at the overlay's size and drawn smaller.
+const SPRITE_SIZE: f32 = 40.0;
+const ICON_SIDE: f32 = 20.0;
+const COLUMN_WIDTH: f32 = 260.0;
+
+/// A change requested by the marker list, applied after drawing.
+enum Change {
+    ToggleCategory(String),
+    SetAll(String, bool),
+    Entry(EntryId, bool),
+}
 
 /// What the first relevant input event of a frame means while recording a map key.
 #[derive(Debug, PartialEq, Eq)]
@@ -56,6 +71,9 @@ pub struct SettingsApp {
     pub status: String,
     pub base: PathBuf,
     pub last_check: Instant,
+    pub query: String,
+    /// One texture per legend entry, built on the first frame.
+    icons: Option<Vec<TextureHandle>>,
 }
 
 impl SettingsApp {
@@ -68,6 +86,8 @@ impl SettingsApp {
             status: String::new(),
             base,
             last_check: Instant::now(),
+            query: String::new(),
+            icons: None,
         }
     }
 
@@ -112,6 +132,132 @@ impl SettingsApp {
             }
             None => {}
         }
+    }
+
+    fn load_icons(&mut self, ctx: &egui::Context) {
+        if self.icons.is_some() {
+            return;
+        }
+        let dir = self.base.join("data").join("icons");
+        let mut missing = 0;
+        let textures: Vec<TextureHandle> = self
+            .legend
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let icon = load_icon(&dir, e);
+                if icon.is_none() {
+                    missing += 1;
+                }
+                let sprite = build_sprite(&e.style, icon.as_ref(), &e.category, SPRITE_SIZE);
+                let size = [sprite.pix.width() as usize, sprite.pix.height() as usize];
+                let image = egui::ColorImage::from_rgba_premultiplied(size, sprite.pix.data());
+                ctx.load_texture(format!("marker-{i}"), image, egui::TextureOptions::LINEAR)
+            })
+            .collect();
+        log::info!(
+            "settings: {} icons loaded, {missing} missing",
+            textures.len() - missing
+        );
+        self.icons = Some(textures);
+    }
+
+    fn marker_panel(&mut self, ui: &mut egui::Ui) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Search markers")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+        if self.legend.entries.is_empty() {
+            ui.label("No map data yet \u{2014} press Update map data");
+            return;
+        }
+        let mut changes = Vec::new();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for cat in MENU_ORDER {
+                    let ids: Vec<EntryId> = self
+                        .legend
+                        .entries_of(cat)
+                        .into_iter()
+                        .filter(|&id| matches(&self.legend.entries[id].name, &self.query))
+                        .collect();
+                    if !ids.is_empty() {
+                        self.category_section(ui, cat, &ids, &mut changes);
+                    }
+                }
+            });
+        for change in changes {
+            match change {
+                Change::ToggleCategory(c) => self.edit(|_, s| s.toggle_category(&c)),
+                Change::SetAll(c, on) => self.edit(|_, s| s.set_all(&c, on)),
+                Change::Entry(id, on) => self.edit(|_, s| s.set_entry(id, on)),
+            }
+        }
+    }
+
+    fn category_section(
+        &self,
+        ui: &mut egui::Ui,
+        cat: &str,
+        ids: &[EntryId],
+        changes: &mut Vec<Change>,
+    ) {
+        let title = self
+            .legend
+            .categories
+            .iter()
+            .find(|c| c.key == cat)
+            .map_or(cat, |c| c.name.as_str());
+        let cat_on = self.sel.category_on(cat);
+        let state = CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id(("category", cat)),
+            true,
+        );
+        state
+            .show_header(ui, |ui| {
+                let mut on = cat_on;
+                if ui.checkbox(&mut on, title).changed() {
+                    changes.push(Change::ToggleCategory(cat.to_string()));
+                }
+                if ui.small_button("All").clicked() {
+                    changes.push(Change::SetAll(cat.to_string(), true));
+                }
+                if ui.small_button("None").clicked() {
+                    changes.push(Change::SetAll(cat.to_string(), false));
+                }
+            })
+            .body(|ui| {
+                ui.add_enabled_ui(cat_on, |ui| {
+                    let columns = ((ui.available_width() / COLUMN_WIDTH) as usize).max(1);
+                    egui::Grid::new(("entries", cat)).show(ui, |ui| {
+                        for (n, &id) in ids.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if let Some(tex) = self.icons.as_ref().and_then(|t| t.get(id)) {
+                                    ui.add(
+                                        egui::Image::new((tex.id(), tex.size_vec2()))
+                                            .fit_to_exact_size(egui::vec2(ICON_SIDE, ICON_SIDE)),
+                                    );
+                                }
+                                let mut on = self.sel.entry_on(id);
+                                if ui
+                                    .checkbox(&mut on, &self.legend.entries[id].name)
+                                    .changed()
+                                {
+                                    changes.push(Change::Entry(id, on));
+                                }
+                            });
+                            if (n + 1) % columns == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                });
+            });
     }
 
     fn top_panel(&mut self, ui: &mut egui::Ui) {
@@ -176,10 +322,9 @@ impl eframe::App for SettingsApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.load_icons(&ui.ctx().clone());
         egui::Panel::top("top").show(ui, |ui| self.top_panel(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.label("Markers");
-        });
+        egui::CentralPanel::default().show(ui, |ui| self.marker_panel(ui));
     }
 }
 
