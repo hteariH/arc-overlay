@@ -70,7 +70,8 @@ impl InstanceLock {
     pub fn acquire(name: &str) -> anyhow::Result<Option<InstanceLock>> {
         // SAFETY: plain Win32 calls; GetLastError is read right after CreateMutexW.
         unsafe {
-            let h = CreateMutexW(None, false, &HSTRING::from(name))
+            let wname = HSTRING::from(name);
+            let h = CreateMutexW(None, false, &wname)
                 .with_context(|| format!("CreateMutexW {name}"))?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = CloseHandle(h);

@@ -591,9 +591,13 @@ pub fn run(exe_dir: &Path) -> anyhow::Result<()> {
     if let Some(dl) = &download {
         dl.cancel.store(true, Ordering::Relaxed);
     }
-    shared.cfg.show = sel.to_show();
-    if let Err(e) = shared.save() {
-        log::warn!("cannot save {}: {e:#}", shared.path().display());
+    // Edits are saved as they happen; this only catches stragglers. Never overwrite a newer
+    // external edit (from the settings window) with our stale selection.
+    if !shared.refresh() {
+        shared.cfg.show = sel.to_show();
+        if let Err(e) = shared.save() {
+            log::warn!("cannot save {}: {e:#}", shared.path().display());
+        }
     }
     if relaunch {
         // Release the overlay window, tray icon, hotkeys and capture session first so the new
